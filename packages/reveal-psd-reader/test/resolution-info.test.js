@@ -107,7 +107,41 @@ describe('readPsd — dpi field end to end', () => {
         const buf = writer.write();
 
         const psd = readPsd(Buffer.from(buf));
-        // PSDWriter currently always writes 300 DPI (see PSDWriter.js _writeImageResources).
         expect(psd.dpi).toBeCloseTo(300, 2);
+    });
+
+    it('reads 16-bit ZIP-compressed and PSB Lab PSDs cleanly (fill+mask + custom DPI)', () => {
+        const { PSDWriter } = require('@electrosaur-labs/psd-writer');
+        const width = 8, height = 6;
+        const mask = new Uint8Array(width * height).fill(255);
+        const composite = new Uint8Array(width * height * 3);
+        for (let i = 0; i < width * height; i++) {
+            composite[i * 3] = 190;
+            composite[i * 3 + 1] = 140;
+            composite[i * 3 + 2] = 110;
+        }
+
+        const writer = new PSDWriter({
+            width, height,
+            colorMode: 'lab',
+            bitsPerChannel: 16,
+            compression: 'zip',
+            dpi: 600,
+            psb: true
+        });
+        writer.addFillLayer({ name: '[1] #AA8866 L75 a+12 b-18', color: { L: 75, a: 12, b: -18 }, mask });
+        writer.setComposite(composite);
+        writer.setThumbnail({ jpegData: MIN_JPEG, width: 2, height: 2 });
+
+        const buf = writer.write();
+        const psd = readPsd(buf);
+        expect(psd.width).toBe(width);
+        expect(psd.height).toBe(height);
+        expect(psd.depth).toBe(16);
+        expect(psd.dpi).toBeCloseTo(600, 2);
+        expect(psd.data.length).toBe(width * height * 3);
+        expect(psd.data[0]).toBe(190 * 257);
+        expect(psd.data[1]).toBe(140 * 257);
+        expect(psd.data[2]).toBe(110 * 257);
     });
 });

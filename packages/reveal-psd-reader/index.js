@@ -5,6 +5,39 @@
  * Supports 16-bit PSDs with Lr16 layer format.
  */
 
+const zlib = require('zlib');
+
+const PSB_8BYTE_KEYS = new Set([
+    'LMsk', 'Lr16', 'Lr32', 'Layr', 'Mt16', 'Mt32',
+    'Mtrn', 'Alph', 'FMsk', 'lnk2', 'FEid', 'FXid', 'PxSD'
+]);
+
+function undoHorizontalPrediction(buf, width, height, is16Bit) {
+    const out = Buffer.from(buf);
+    if (is16Bit) {
+        const rowStride = width * 2;
+        for (let y = 0; y < height; y++) {
+            const rowOff = y * rowStride;
+            let acc = out.readUInt16BE(rowOff);
+            for (let x = 1; x < width; x++) {
+                const off = rowOff + x * 2;
+                acc = (acc + out.readUInt16BE(off)) & 0xFFFF;
+                out.writeUInt16BE(acc, off);
+            }
+        }
+    } else {
+        for (let y = 0; y < height; y++) {
+            const rowOff = y * width;
+            let acc = out[rowOff];
+            for (let x = 1; x < width; x++) {
+                acc = (acc + out[rowOff + x]) & 0xFF;
+                out[rowOff + x] = acc;
+            }
+        }
+    }
+    return out;
+}
+
 /**
  * Parse the ResolutionInfo image resource (ID 0x03ED / 1005) out of the
  * Image Resources section, if present. This is the document's real DPI as
@@ -81,6 +114,7 @@ function readPsd(buffer) {
     const readInt16BE = () => { const v = buffer.readInt16BE(offset); offset += 2; return v; };
     const readUInt32BE = () => { const v = buffer.readUInt32BE(offset); offset += 4; return v; };
     const readInt32BE = () => { const v = buffer.readInt32BE(offset); offset += 4; return v; };
+    const readUInt64BE = () => { const v = Number(buffer.readBigUInt64BE(offset)); offset += 8; return v; };
     const readBytes = (count) => { const bytes = buffer.slice(offset, offset + count); offset += count; return bytes; };
     const skip = (count) => { offset += count; };
 
@@ -91,9 +125,10 @@ function readPsd(buffer) {
     }
 
     const version = readUInt16BE();
-    if (version !== 1) {
+    if (version !== 1 && version !== 2) {
         throw new Error(`Unsupported PSD version: ${version}`);
     }
+    const isPsb = version === 2;
 
     skip(6); // Reserved
 
@@ -122,62 +157,57 @@ function readPsd(buffer) {
     skip(imageResourcesLength);
 
     // ===== LAYER AND MASK INFORMATION SECTION =====
-    const layerMaskLength = readUInt32BE();
-    const layerSectionStart = offset;
+    const layerMaskLength = isPsb ? readUInt64BE() : readUInt32BE();
     const layerSectionEnd = offset + layerMaskLength;
 
     let layerPixelData = null;
-    let layerWidth = width;
-    let layerHeight = height;
 
     if (layerMaskLength > 0) {
-        // For 16-bit PSDs, look for Lr16 block
-        // For 8-bit PSDs, read standard layer info
-
-        // First, check for standard layer info
-        const standardLayerInfoLen = readUInt32BE();
+        const standardLayerInfoLen = isPsb ? readUInt64BE() : readUInt32BE();
 
         if (standardLayerInfoLen === 0 && depth === 16) {
-            // 16-bit PSD: search for Lr16 block in additional layer info
-            while (offset < layerSectionEnd - 12) {
+            // Skip Global Layer Mask Info (4-byte length in both PSD and PSB)
+            if (offset + 4 <= layerSectionEnd) {
+                const globalMaskLen = readUInt32BE();
+                skip(globalMaskLen);
+            }
+
+            // 16-bit PSD/PSB: walk Global Additional Layer Info blocks (4-byte aligned)
+            while (offset + 12 <= layerSectionEnd) {
                 const sig = buffer.slice(offset, offset + 4).toString('ascii');
                 if (sig !== '8BIM' && sig !== '8B64') {
-                    offset++;
-                    continue;
+                    break;
                 }
 
                 const key = buffer.slice(offset + 4, offset + 8).toString('ascii');
                 offset += 8;
-                const blockLen = readUInt32BE();
+                const use8Byte = isPsb && (sig === '8B64' || PSB_8BYTE_KEYS.has(key));
+                const blockLen = use8Byte ? readUInt64BE() : readUInt32BE();
 
                 if (key === 'Lr16') {
-                    // Parse Lr16 layer info
-                    layerPixelData = parseLayers(buffer, offset, depth, width, height);
+                    layerPixelData = parseLayers(buffer, offset, depth, width, height, isPsb);
                     break;
                 } else {
-                    // Skip this block (pad to even)
-                    offset += blockLen;
-                    if (blockLen % 2) offset++;
+                    const pad = (4 - (blockLen % 4)) % 4;
+                    offset += blockLen + pad;
                 }
             }
         } else if (standardLayerInfoLen > 0) {
-            // Standard layer info present
-            layerPixelData = parseLayers(buffer, offset, depth, width, height);
+            layerPixelData = parseLayers(buffer, offset, depth, width, height, isPsb);
         }
     }
 
     // Skip to end of layer section
     offset = layerSectionEnd;
 
-    // If we got layer data, use it; otherwise read composite
+    // If we got full-canvas pixel layer data, use it; otherwise read composite
     let channelData;
     const pixelCount = width * height;
 
     if (layerPixelData && layerPixelData[0] && layerPixelData[1] && layerPixelData[2]) {
         channelData = [layerPixelData[0], layerPixelData[1], layerPixelData[2]];
     } else {
-        // Fall back to composite image data
-        channelData = readComposite(buffer, offset, width, height, depth, headerChannels);
+        channelData = readComposite(buffer, offset, width, height, depth, headerChannels, isPsb);
     }
 
     // Convert planar Lab data to interleaved format
@@ -205,20 +235,20 @@ function readPsd(buffer) {
 /**
  * Parse layer records and extract first pixel layer's data
  */
-function parseLayers(buffer, startOffset, depth, docWidth, docHeight) {
+function parseLayers(buffer, startOffset, depth, docWidth, docHeight, isPsb = false) {
     let offset = startOffset;
 
     const readInt16BE = () => { const v = buffer.readInt16BE(offset); offset += 2; return v; };
     const readUInt16BE = () => { const v = buffer.readUInt16BE(offset); offset += 2; return v; };
     const readInt32BE = () => { const v = buffer.readInt32BE(offset); offset += 4; return v; };
     const readUInt32BE = () => { const v = buffer.readUInt32BE(offset); offset += 4; return v; };
+    const readUInt64BE = () => { const v = Number(buffer.readBigUInt64BE(offset)); offset += 8; return v; };
 
     const layerCount = readInt16BE();
     const absLayerCount = Math.abs(layerCount);
 
     if (absLayerCount === 0) return null;
 
-    // Read all layer records to find the first pixel layer
     const layerRecords = [];
 
     for (let i = 0; i < absLayerCount; i++) {
@@ -235,27 +265,31 @@ function parseLayers(buffer, startOffset, depth, docWidth, docHeight) {
         const channelInfo = [];
         for (let j = 0; j < numChannels; j++) {
             const channelID = readInt16BE();
-            const dataLen = readUInt32BE();
+            const dataLen = isPsb ? readUInt64BE() : readUInt32BE();
             channelInfo.push({ channelID, dataLen });
         }
 
-        // Skip blend mode signature (4) + blend mode (4) + opacity (1) + clipping (1) + flags (1) + filler (1)
+        // Blend mode signature (4) + blend mode (4) + opacity (1) + clipping (1) + flags (1) + filler (1)
+        const flags = buffer.readUInt8(offset + 10);
         offset += 12;
 
         // Extra data
         const extraLen = readUInt32BE();
         offset += extraLen;
 
+        // Flags bits 3+4 (0x18): bit 3 (0x08) marks Photoshop 5.0+ validity for bit 4 (0x10, pixel data irrelevant)
+        const isFillIrrelevant = (flags & 0x18) === 0x18;
+
         layerRecords.push({
+            top,
+            left,
             width: layerWidth,
             height: layerHeight,
             channelInfo,
-            isPixelLayer: layerWidth > 0 && layerHeight > 0
+            isPixelLayer: !isFillIrrelevant && top === 0 && left === 0 && layerWidth === docWidth && layerHeight === docHeight
         });
     }
 
-    // Now read channel data for all layers
-    // Find the first pixel layer
     let targetLayerIdx = -1;
     for (let i = 0; i < layerRecords.length; i++) {
         if (layerRecords[i].isPixelLayer) {
@@ -266,42 +300,42 @@ function parseLayers(buffer, startOffset, depth, docWidth, docHeight) {
 
     if (targetLayerIdx < 0) return null;
 
-    // Skip channel data for layers before our target
     for (let i = 0; i < targetLayerIdx; i++) {
         for (const ch of layerRecords[i].channelInfo) {
             offset += ch.dataLen;
         }
     }
 
-    // Read target layer's channel data
     const targetLayer = layerRecords[targetLayerIdx];
     const layerPixelData = {};
     const bytesPerPixel = depth === 16 ? 2 : 1;
     const expectedSize = targetLayer.width * targetLayer.height * bytesPerPixel;
 
     for (const { channelID, dataLen } of targetLayer.channelInfo) {
-        // Only read Lab channels (0=L, 1=a, 2=b), skip alpha (-1) and mask (-2)
         if (channelID >= 0 && channelID <= 2) {
             const compression = readUInt16BE();
             const dataAfterCompression = dataLen - 2;
 
             let channelBytes;
             if (compression === 0) {
-                // Raw data
                 channelBytes = buffer.slice(offset, offset + dataAfterCompression);
                 offset += dataAfterCompression;
             } else if (compression === 1) {
-                // RLE decompression
-                channelBytes = decompressRLE(buffer, offset, targetLayer.height, expectedSize);
+                channelBytes = decompressRLE(buffer, offset, targetLayer.height, expectedSize, isPsb);
                 offset += dataAfterCompression;
+            } else if (compression === 2 || compression === 3) {
+                const compressedSlice = buffer.subarray(offset, offset + dataAfterCompression);
+                offset += dataAfterCompression;
+                const inflated = zlib.inflateSync(compressedSlice);
+                channelBytes = compression === 3
+                    ? undoHorizontalPrediction(inflated, targetLayer.width, targetLayer.height, depth === 16)
+                    : inflated;
             } else {
-                // ZIP or other unsupported compression — fall through to composite
                 return null;
             }
 
             layerPixelData[channelID] = channelBytes;
         } else {
-            // Skip non-Lab channels
             offset += dataLen;
         }
     }
@@ -312,17 +346,20 @@ function parseLayers(buffer, startOffset, depth, docWidth, docHeight) {
 /**
  * Decompress RLE (PackBits) data
  */
-function decompressRLE(buffer, startOffset, numRows, expectedSize) {
+function decompressRLE(buffer, startOffset, numRows, expectedSize, isPsb = false) {
     let offset = startOffset;
 
-    // Read row byte counts
     const rowByteCounts = [];
     for (let row = 0; row < numRows; row++) {
-        rowByteCounts.push(buffer.readUInt16BE(offset));
-        offset += 2;
+        if (isPsb) {
+            rowByteCounts.push(buffer.readUInt32BE(offset));
+            offset += 4;
+        } else {
+            rowByteCounts.push(buffer.readUInt16BE(offset));
+            offset += 2;
+        }
     }
 
-    // Decompress
     const result = Buffer.alloc(expectedSize);
     let writePos = 0;
 
@@ -333,17 +370,18 @@ function decompressRLE(buffer, startOffset, numRows, expectedSize) {
             const header = buffer.readInt8(offset++);
 
             if (header >= 0) {
-                const count = header + 1;
+                const count = Math.min(header + 1, expectedSize - writePos);
                 buffer.copy(result, writePos, offset, offset + count);
-                offset += count;
+                offset += header + 1;
                 writePos += count;
             } else if (header !== -128) {
-                const count = 1 - header;
+                const count = Math.min(1 - header, expectedSize - writePos);
                 const value = buffer[offset++];
                 result.fill(value, writePos, writePos + count);
                 writePos += count;
             }
         }
+        offset = rowEnd;
     }
 
     return result;
@@ -352,7 +390,7 @@ function decompressRLE(buffer, startOffset, numRows, expectedSize) {
 /**
  * Read composite image data (fallback)
  */
-function readComposite(buffer, startOffset, width, height, depth, channels) {
+function readComposite(buffer, startOffset, width, height, depth, channels, isPsb = false) {
     let offset = startOffset;
 
     const compression = buffer.readUInt16BE(offset);
@@ -360,6 +398,20 @@ function readComposite(buffer, startOffset, width, height, depth, channels) {
 
     const channelData = [];
     const bytesPerChannel = width * height * (depth === 16 ? 2 : 1);
+    const countStride = isPsb ? 4 : 2;
+
+    if (compression === 2 || compression === 3) {
+        const inflated = zlib.inflateSync(buffer.subarray(offset));
+        for (let c = 0; c < Math.min(channels, 3); c++) {
+            const slice = inflated.subarray(c * bytesPerChannel, (c + 1) * bytesPerChannel);
+            channelData.push(
+                compression === 3
+                    ? undoHorizontalPrediction(slice, width, height, depth === 16)
+                    : slice
+            );
+        }
+        return channelData;
+    }
 
     for (let c = 0; c < Math.min(channels, 3); c++) {
         let channelBytes;
@@ -368,22 +420,20 @@ function readComposite(buffer, startOffset, width, height, depth, channels) {
             channelBytes = buffer.slice(offset, offset + bytesPerChannel);
             offset += bytesPerChannel;
         } else if (compression === 1) {
-            // RLE - read scanline byte counts for ALL channels first
-            // Then decompress channel by channel
             const rowCountsStart = offset;
             const totalRows = height * channels;
+            let dataOffset = rowCountsStart + (totalRows * countStride);
 
-            // Skip to this channel's data
-            let dataOffset = rowCountsStart + (totalRows * 2);
-
-            // Sum up sizes of previous channels
             for (let prevC = 0; prevC < c; prevC++) {
                 for (let row = 0; row < height; row++) {
-                    dataOffset += buffer.readUInt16BE(rowCountsStart + (prevC * height + row) * 2);
+                    const rcOff = rowCountsStart + (prevC * height + row) * countStride;
+                    dataOffset += isPsb ? buffer.readUInt32BE(rcOff) : buffer.readUInt16BE(rcOff);
                 }
             }
 
-            channelBytes = decompressRLEComposite(buffer, rowCountsStart + c * height * 2, dataOffset, height, bytesPerChannel);
+            channelBytes = decompressRLEComposite(buffer, rowCountsStart + c * height * countStride, dataOffset, height, bytesPerChannel, isPsb);
+        } else {
+            throw new Error(`Unsupported PSD composite compression mode: ${compression}`);
         }
 
         channelData.push(channelBytes);
@@ -395,31 +445,34 @@ function readComposite(buffer, startOffset, width, height, depth, channels) {
 /**
  * Decompress RLE for composite section
  */
-function decompressRLEComposite(buffer, rowCountOffset, dataOffset, numRows, expectedSize) {
+function decompressRLEComposite(buffer, rowCountOffset, dataOffset, numRows, expectedSize, isPsb = false) {
     let offset = dataOffset;
+    const countStride = isPsb ? 4 : 2;
 
     const result = Buffer.alloc(expectedSize);
     let writePos = 0;
 
     for (let row = 0; row < numRows; row++) {
-        const rowByteCount = buffer.readUInt16BE(rowCountOffset + row * 2);
+        const rcOff = rowCountOffset + row * countStride;
+        const rowByteCount = isPsb ? buffer.readUInt32BE(rcOff) : buffer.readUInt16BE(rcOff);
         const rowEnd = offset + rowByteCount;
 
         while (offset < rowEnd && writePos < expectedSize) {
             const header = buffer.readInt8(offset++);
 
             if (header >= 0) {
-                const count = header + 1;
+                const count = Math.min(header + 1, expectedSize - writePos);
                 buffer.copy(result, writePos, offset, offset + count);
-                offset += count;
+                offset += header + 1;
                 writePos += count;
             } else if (header !== -128) {
-                const count = 1 - header;
+                const count = Math.min(1 - header, expectedSize - writePos);
                 const value = buffer[offset++];
                 result.fill(value, writePos, writePos + count);
                 writePos += count;
             }
         }
+        offset = rowEnd;
     }
 
     return result;

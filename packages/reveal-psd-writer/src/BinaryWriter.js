@@ -4,6 +4,8 @@
  * PSD format uses big-endian byte order for all multi-byte values.
  */
 
+const fs = require('fs');
+
 class BinaryWriter {
     constructor() {
         this.buffers = [];
@@ -35,9 +37,19 @@ class BinaryWriter {
      */
     writeUint32(value) {
         const buf = Buffer.allocUnsafe(4);
-        buf.writeUInt32BE(value, 0);
+        buf.writeUInt32BE(value >>> 0, 0);
         this.buffers.push(buf);
         this.length += 4;
+    }
+
+    /**
+     * Write a 64-bit unsigned integer (big-endian, used by PSB version=2)
+     */
+    writeUint64(value) {
+        const buf = Buffer.allocUnsafe(8);
+        buf.writeBigUInt64BE(BigInt(value), 0);
+        this.buffers.push(buf);
+        this.length += 8;
     }
 
     /**
@@ -136,12 +148,56 @@ class BinaryWriter {
             for (const buf of this.buffers) {
                 if (offset + buf.length > position) {
                     const bufOffset = position - offset;
-                    buf.writeUInt32BE(value, bufOffset);
+                    buf.writeUInt32BE(value >>> 0, bufOffset);
                     return;
                 }
                 offset += buf.length;
             }
         };
+    }
+
+    /**
+     * Reserve space for a 64-bit unsigned value (PSB version=2) and return updater
+     */
+    reserveUint64() {
+        const position = this.length;
+        this.writeUint64(0);
+        return (value) => {
+            let offset = 0;
+            for (const buf of this.buffers) {
+                if (offset + buf.length > position) {
+                    const bufOffset = position - offset;
+                    buf.writeBigUInt64BE(BigInt(value), bufOffset);
+                    return;
+                }
+                offset += buf.length;
+            }
+        };
+    }
+
+    /**
+     * Flush buffered chunks sequentially to an open file descriptor without
+     * concatenating into a single contiguous Buffer (avoids 4 GB Buffer limit).
+     *
+     * @param {number} fd - Open file descriptor
+     * @returns {number} Total bytes written
+     */
+    writeToFd(fd) {
+        const MAX_WRITE_CHUNK = 64 * 1024 * 1024;
+        let written = 0;
+        for (const buf of this.buffers) {
+            let off = 0;
+            while (off < buf.length) {
+                const chunkLen = Math.min(MAX_WRITE_CHUNK, buf.length - off);
+                const n = fs.writeSync(fd, buf, off, chunkLen);
+                if (n <= 0) {
+                    throw new Error('Short/zero write to PSD file descriptor');
+                }
+                off += n;
+                written += n;
+            }
+        }
+        return written;
     }
 
     /**

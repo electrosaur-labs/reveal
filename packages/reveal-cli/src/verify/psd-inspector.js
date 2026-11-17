@@ -7,6 +7,57 @@
 
 'use strict';
 
+const zlib = require('zlib');
+
+const PSB_8BYTE_KEYS = new Set([
+    'LMsk', 'Lr16', 'Lr32', 'Layr', 'Mt16', 'Mt32',
+    'Mtrn', 'Alph', 'FMsk', 'lnk2', 'FEid', 'FXid', 'PxSD'
+]);
+
+function undoHorizontalPrediction(buf, width, height, is16Bit) {
+    const out = Buffer.from(buf);
+    if (is16Bit) {
+        const rowStride = width * 2;
+        for (let y = 0; y < height; y++) {
+            const rowOff = y * rowStride;
+            let acc = out.readUInt16BE(rowOff);
+            for (let x = 1; x < width; x++) {
+                const off = rowOff + x * 2;
+                acc = (acc + out.readUInt16BE(off)) & 0xFFFF;
+                out.writeUInt16BE(acc, off);
+            }
+        }
+    } else {
+        for (let y = 0; y < height; y++) {
+            const rowOff = y * width;
+            let acc = out[rowOff];
+            for (let x = 1; x < width; x++) {
+                acc = (acc + out[rowOff + x]) & 0xFF;
+                out[rowOff + x] = acc;
+            }
+        }
+    }
+    return out;
+}
+
+/**
+ * Extract Lab color from a Solid Color ('SoCo') descriptor block if present.
+ */
+function parseSoCoLabColor(buf) {
+    if (!buf || buf.length < 40) return null;
+    const readKeyDouble = (key4) => {
+        const pat = Buffer.from('\x00\x00\x00\x00' + key4 + 'doub', 'ascii');
+        const idx = buf.indexOf(pat);
+        if (idx < 0 || idx + pat.length + 8 > buf.length) return null;
+        return buf.readDoubleBE(idx + pat.length);
+    };
+    const L = readKeyDouble('Lmnc');
+    const a = readKeyDouble('A   ');
+    const b = readKeyDouble('B   ');
+    if (L === null || a === null || b === null) return null;
+    return { L, a, b };
+}
+
 /**
  * Parse ResolutionInfo (Resource ID 1005 / 0x03ED)
  */
@@ -172,12 +223,13 @@ function decompressPackBits(buffer, offset, rowByteCounts, rowWidth, is16Bit = f
         while (readPos < rowEnd && writePos < rowTargetEnd) {
             const header = buffer.readInt8(readPos++);
             if (header >= 0) {
-                const count = header + 1;
+                const rawCount = header + 1;
+                const count = Math.min(rawCount, rowTargetEnd - writePos);
                 buffer.copy(result, writePos, readPos, readPos + count);
-                readPos += count;
+                readPos += rawCount;
                 writePos += count;
             } else if (header !== -128) {
-                const count = 1 - header;
+                const count = Math.min(1 - header, rowTargetEnd - writePos);
                 const value = buffer[readPos++];
                 result.fill(value, writePos, writePos + count);
                 writePos += count;
@@ -206,9 +258,12 @@ function inspectPsd(buffer) {
     }
 
     const version = buffer.readUInt16BE(4);
-    if (version !== 1) {
+    if (version !== 1 && version !== 2) {
         throw new Error(`Unsupported PSD version: ${version}`);
     }
+    const isPsb = version === 2;
+    const readSectionLen = (pos) => (isPsb ? Number(buffer.readBigUInt64BE(pos)) : buffer.readUInt32BE(pos));
+    const secLenBytes = isPsb ? 8 : 4;
 
     const channels = buffer.readUInt16BE(12);
     const height = buffer.readUInt32BE(14);
@@ -235,15 +290,29 @@ function inspectPsd(buffer) {
 
     // Section 4: Layer and Mask Information
     if (offset >= buffer.length) {
-        return { width, height, depth, colorMode, dpi, xmpString, manifest, plates: [] };
+        return { width, height, depth, colorMode, dpi, xmpString, manifest, screens: [], plates: [] };
     }
 
-    const layerAndMaskSectionLen = buffer.readUInt32BE(offset);
-    offset += 4;
+    const layerAndMaskSectionLen = readSectionLen(offset);
+    offset += secLenBytes;
     const layerSectionEnd = offset + layerAndMaskSectionLen;
 
-    const layerInfoLen = buffer.readUInt32BE(offset);
-    offset += 4;
+    if (layerAndMaskSectionLen === 0) {
+        return {
+            width,
+            height,
+            depth,
+            colorMode,
+            dpi: dpi || (manifest ? manifest.dpi : 300),
+            xmpString,
+            manifest,
+            screens: [],
+            plates: []
+        };
+    }
+
+    const layerInfoLen = readSectionLen(offset);
+    offset += secLenBytes;
     const layerInfoStart = offset;
 
     let layerCount = 0;
@@ -256,46 +325,49 @@ function inspectPsd(buffer) {
         const actualCount = Math.abs(layerCount);
 
         for (let i = 0; i < actualCount; i++) {
-            layers.push(parseLayerRecord(buffer, offset));
+            layers.push(parseLayerRecord(buffer, offset, isPsb));
             offset = layers[layers.length - 1].nextOffset;
         }
 
         // Read channel data
         for (let i = 0; i < layers.length; i++) {
-            offset = readLayerChannelImages(buffer, offset, layers[i], width, height, depth === 16);
+            offset = readLayerChannelImages(buffer, offset, layers[i], width, height, depth === 16, isPsb);
         }
-    } else {
-        // Look for 16-bit layers in Lr16 tagged block
+    } else if (offset + 4 <= layerSectionEnd) {
+        // Look for 16-bit layers in Lr16 tagged block (Section 4 global blocks are 4-byte aligned)
         offset = layerInfoStart + layerInfoLen;
         const globalMaskLen = buffer.readUInt32BE(offset);
         offset += 4 + globalMaskLen;
 
-        while (offset < layerSectionEnd - 12) {
+        while (offset + 12 <= layerSectionEnd) {
             const tagSig = buffer.toString('ascii', offset, offset + 4);
-            if (tagSig !== '8BIM') break;
+            if (tagSig !== '8BIM' && tagSig !== '8B64') break;
             const tagKey = buffer.toString('ascii', offset + 4, offset + 8);
-            const tagLen = buffer.readUInt32BE(offset + 8);
-            offset += 12;
+            const use8ByteLen = isPsb && (tagSig === '8B64' || PSB_8BYTE_KEYS.has(tagKey));
+            const tagLen = use8ByteLen
+                ? Number(buffer.readBigUInt64BE(offset + 8))
+                : buffer.readUInt32BE(offset + 8);
+            offset += 8 + (use8ByteLen ? 8 : 4);
 
-            if (tagKey === 'Lr16' && tagLen > 2) {
-                const lr16Start = offset;
+            if ((tagKey === 'Lr16' || tagKey === 'Layr') && tagLen > 2) {
                 const lr16Count = buffer.readInt16BE(offset);
                 offset += 2;
                 const actualCount = Math.abs(lr16Count);
+                const layerIs16 = tagKey === 'Lr16' || depth === 16;
 
                 for (let i = 0; i < actualCount; i++) {
-                    layers.push(parseLayerRecord(buffer, offset));
+                    layers.push(parseLayerRecord(buffer, offset, isPsb));
                     offset = layers[layers.length - 1].nextOffset;
                 }
 
                 for (let i = 0; i < layers.length; i++) {
-                    offset = readLayerChannelImages(buffer, offset, layers[i], width, height, true);
+                    offset = readLayerChannelImages(buffer, offset, layers[i], width, height, layerIs16, isPsb);
                 }
                 break;
             }
 
-            offset += tagLen;
-            if (tagLen % 2 !== 0) offset++;
+            const pad = (4 - (tagLen % 4)) % 4;
+            offset += tagLen + pad;
         }
     }
 
@@ -308,10 +380,14 @@ function inspectPsd(buffer) {
         const lyr = layers[li];
         if (!lyr.maskChannel) continue;
 
-        // Parse Lab color from layer name: e.g. "[1] #FFFFFF L100 a+0 b+0" or fallback to manifest
+        // Parse Lab color from SoCo descriptor (ground truth), layer name, or manifest fallback
         let L = null, a = 0, b = 0;
         const labMatch = lyr.name.match(/L(-?\d+(?:\.\d+)?)\s+a([+-]?\d+(?:\.\d+)?)\s+b([+-]?\d+(?:\.\d+)?)/i);
-        if (labMatch) {
+        if (lyr.socoColor) {
+            L = lyr.socoColor.L;
+            a = lyr.socoColor.a;
+            b = lyr.socoColor.b;
+        } else if (labMatch) {
             L = parseFloat(labMatch[1]);
             a = parseFloat(labMatch[2]);
             b = parseFloat(labMatch[3]);
@@ -371,7 +447,7 @@ function inspectPsd(buffer) {
 /**
  * Parse a single layer record structure
  */
-function parseLayerRecord(buffer, offset) {
+function parseLayerRecord(buffer, offset, isPsb = false) {
     let p = offset;
     const top = buffer.readInt32BE(p); p += 4;
     const left = buffer.readInt32BE(p); p += 4;
@@ -382,7 +458,8 @@ function parseLayerRecord(buffer, offset) {
     const channels = [];
     for (let c = 0; c < channelCount; c++) {
         const channelID = buffer.readInt16BE(p); p += 2;
-        const dataLength = buffer.readUInt32BE(p); p += 4;
+        const dataLength = isPsb ? Number(buffer.readBigUInt64BE(p)) : buffer.readUInt32BE(p);
+        p += isPsb ? 8 : 4;
         channels.push({ channelID, dataLength });
     }
 
@@ -420,6 +497,28 @@ function parseLayerRecord(buffer, offset) {
     const namePad = (4 - ((1 + nameLen) % 4)) % 4;
     p += namePad;
 
+    // Scan per-layer Additional Layer Info for 'SoCo' (Solid Color) and 'luni'
+    let socoColor = null;
+    while (p + 12 <= extraEnd) {
+        const aSig = buffer.toString('ascii', p, p + 4);
+        if (aSig !== '8BIM' && aSig !== '8B64') break;
+        const aKey = buffer.toString('ascii', p + 4, p + 8);
+        const use8 = isPsb && (aSig === '8B64' || PSB_8BYTE_KEYS.has(aKey));
+        const aLen = use8 ? Number(buffer.readBigUInt64BE(p + 8)) : buffer.readUInt32BE(p + 8);
+        p += 8 + (use8 ? 8 : 4);
+        if (aKey === 'SoCo' && p + aLen <= extraEnd) {
+            socoColor = parseSoCoLabColor(buffer.subarray(p, p + aLen));
+        }
+        p += aLen;
+        // Per-layer blocks in Photoshop may be 0-, 2-, or 4-byte padded with zeros;
+        // valid signatures ('8BIM'/'8B64') start with 0x38, so consuming up to 3 zero pad bytes is exact.
+        let padRem = (4 - (aLen % 4)) % 4;
+        while (padRem > 0 && p < extraEnd && buffer[p] === 0) {
+            p++;
+            padRem--;
+        }
+    }
+
     p = extraEnd;
 
     return {
@@ -429,7 +528,9 @@ function parseLayerRecord(buffer, offset) {
         channels,
         blendModeKey,
         opacity,
+        flags,
         name,
+        socoColor,
         maskBounds,
         nextOffset: p
     };
@@ -438,7 +539,7 @@ function parseLayerRecord(buffer, offset) {
 /**
  * Read and decompress channel image data for a layer
  */
-function readLayerChannelImages(buffer, offset, layer, docWidth, docHeight, is16Bit) {
+function readLayerChannelImages(buffer, offset, layer, docWidth, docHeight, is16Bit, isPsb = false) {
     let p = offset;
 
     for (let c = 0; c < layer.channels.length; c++) {
@@ -454,22 +555,45 @@ function readLayerChannelImages(buffer, offset, layer, docWidth, docHeight, is16
             maskW = layer.maskBounds.right - layer.maskBounds.left;
         }
 
-        if (compression === 1 && maskH > 0 && maskW > 0) {
-            // RLE (PackBits)
-            const rowByteCounts = [];
-            for (let r = 0; r < maskH; r++) {
-                rowByteCounts.push(buffer.readUInt16BE(p)); p += 2;
+        if (ch.channelID === -2 && maskH > 0 && maskW > 0 && payloadLen >= 0) {
+            let decompressed = null;
+            if (compression === 0) {
+                // Raw uncompressed (legacy reveal-cli 16-bit PSDs)
+                decompressed = buffer.subarray(p, p + payloadLen);
+                p += payloadLen;
+            } else if (compression === 1) {
+                // PackBits RLE (uint16 row counts in PSD, uint32 in PSB)
+                const rowByteCounts = [];
+                for (let r = 0; r < maskH; r++) {
+                    if (isPsb) {
+                        rowByteCounts.push(buffer.readUInt32BE(p)); p += 4;
+                    } else {
+                        rowByteCounts.push(buffer.readUInt16BE(p)); p += 2;
+                    }
+                }
+                const compBytes = rowByteCounts.reduce((a, b) => a + b, 0);
+                decompressed = decompressPackBits(buffer, p, rowByteCounts, maskW, is16Bit);
+                p += compBytes;
+            } else if (compression === 2 || compression === 3) {
+                // ZIP (2 = raw deflate, 3 = horizontal-delta prediction + deflate — Photoshop 16-bit default)
+                const compSlice = buffer.subarray(p, p + payloadLen);
+                p += payloadLen;
+                const inflated = zlib.inflateSync(compSlice);
+                const actual16 = inflated.length === maskW * maskH * 2;
+                decompressed = compression === 3
+                    ? undoHorizontalPrediction(inflated, maskW, maskH, actual16)
+                    : inflated;
+                is16Bit = actual16;
+            } else {
+                p += payloadLen;
             }
-            const compBytes = rowByteCounts.reduce((a, b) => a + b, 0);
-            const decompressed = decompressPackBits(buffer, p, rowByteCounts, maskW, is16Bit);
-            p += compBytes;
 
-            if (ch.channelID === -2) {
+            if (decompressed) {
                 layer.maskChannel = {
                     channelID: ch.channelID,
                     decompressedData: decompressed
                 };
-                layer.is16Bit = is16Bit;
+                layer.is16Bit = decompressed.length === maskW * maskH * 2;
             }
         } else {
             p += payloadLen;

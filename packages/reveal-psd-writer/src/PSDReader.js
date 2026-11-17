@@ -5,18 +5,56 @@
  * byte format Photoshop uses for fill layers with masks.
  */
 
+const zlib = require('zlib');
+
+const PSB_8BYTE_KEYS = new Set([
+    'LMsk', 'Lr16', 'Lr32', 'Layr', 'Mt16', 'Mt32',
+    'Mtrn', 'Alph', 'FMsk', 'lnk2', 'FEid', 'FXid', 'PxSD'
+]);
+
+function undoHorizontalPrediction(buf, width, height, is16Bit) {
+    const out = Buffer.from(buf);
+    if (is16Bit) {
+        const rowStride = width * 2;
+        for (let y = 0; y < height; y++) {
+            const rowOff = y * rowStride;
+            let acc = out.readUInt16BE(rowOff);
+            for (let x = 1; x < width; x++) {
+                const off = rowOff + x * 2;
+                acc = (acc + out.readUInt16BE(off)) & 0xFFFF;
+                out.writeUInt16BE(acc, off);
+            }
+        }
+    } else {
+        for (let y = 0; y < height; y++) {
+            const rowOff = y * width;
+            let acc = out[rowOff];
+            for (let x = 1; x < width; x++) {
+                acc = (acc + out[rowOff + x]) & 0xFF;
+                out[rowOff + x] = acc;
+            }
+        }
+    }
+    return out;
+}
+
 class PSDReader {
-    constructor(buffer) {
+    constructor(buffer, options = {}) {
         this.buffer = buffer;
         this.offset = 0;
+        this.version = options.version || 1;
+        this.depth = options.depth || 8;
     }
 
     /**
      * Read the entire PSD file structure
      */
     read() {
+        const header = this.readHeader();
+        this.version = header.version;
+        this.depth = header.depth;
         const result = {
-            header: this.readHeader(),
+            header,
             colorModeData: this.readColorModeData(),
             imageResources: this.readImageResources(),
             layerAndMaskInfo: this.readLayerAndMaskInfo(),
@@ -97,25 +135,32 @@ class PSDReader {
      * Read layer and mask information section
      */
     readLayerAndMaskInfo() {
-        const sectionLength = this.readUint32();
+        const isPsb = this.version === 2;
+        const sectionLength = isPsb ? this.readUint64() : this.readUint32();
         const sectionStart = this.offset;
 
         const layerInfo = this.readLayerInfo();
 
-        // Global layer mask info
+        // Global layer mask info (4-byte length in both PSD and PSB)
         const globalMaskLength = this.readUint32();
         const globalMask = this.readBytes(globalMaskLength);
 
         // Additional layer information (for 16-bit layers, large docs, etc.)
-        // These are global tagged blocks, not per-layer blocks
+        // Global tagged blocks in Section 4 are padded to 4-byte boundaries.
         const additionalInfo = [];
         console.log(`\nAfter global mask: offset=${this.offset}, sectionStart=${sectionStart}, sectionLength=${sectionLength}, sectionEnd=${sectionStart + sectionLength}`);
-        while (this.offset < sectionStart + sectionLength) {
+        while (this.offset + 12 <= sectionStart + sectionLength) {
             console.log(`  Reading tagged block at offset ${this.offset}...`);
             const sig = this.readString(4);
+            if (sig !== '8BIM' && sig !== '8B64') break;
             const key = this.readString(4);
-            const length = this.readUint32();
+            const use8ByteLen = isPsb && (sig === '8B64' || PSB_8BYTE_KEYS.has(key));
+            const length = use8ByteLen ? this.readUint64() : this.readUint32();
             const data = this.readBytes(length);
+            const pad = (4 - (length % 4)) % 4;
+            if (this.offset + pad <= sectionStart + sectionLength) {
+                this.offset += pad;
+            }
 
             console.log(`  Global tagged block: sig="${sig}", key="${key}", length=${length} bytes`);
 
@@ -126,7 +171,7 @@ class PSDReader {
                 console.log(`\n*** Found Lr16 block (16-bit layer info): ${length} bytes ***`);
                 // Parse 16-bit layer info from this block
                 // Note: Lr16 data starts directly with layer count, no length field
-                const lr16Reader = new PSDReader(data);
+                const lr16Reader = new PSDReader(data, { version: this.version, depth: 16 });
                 const layerCount = lr16Reader.readInt16();
                 const actualCount = Math.abs(layerCount);
                 const layers = [];
@@ -166,7 +211,7 @@ class PSDReader {
      * Read layer info subsection
      */
     readLayerInfo() {
-        const length = this.readUint32();
+        const length = this.version === 2 ? this.readUint64() : this.readUint32();
         const startOffset = this.offset;
 
         // If length is 0, skip layer info entirely (used in 16-bit files)
@@ -198,6 +243,9 @@ class PSDReader {
             layers[i].channelData = this.readLayerChannelData(layers[i]);
         }
 
+        // Advance to exact end of layerInfo (accounts for 2-byte spec padding)
+        this.offset = startOffset + length;
+
         return {
             length,
             layerCount,
@@ -227,7 +275,7 @@ class PSDReader {
 
         for (let i = 0; i < channelCount; i++) {
             const channelID = this.readInt16();
-            const dataLength = this.readUint32();
+            const dataLength = this.version === 2 ? this.readUint64() : this.readUint32();
             layer.channels.push({ channelID, dataLength });
             console.log(`    Channel ${i}: ID=${channelID}, length=${dataLength} bytes`);
         }
@@ -378,11 +426,9 @@ class PSDReader {
                 console.log(`  Channel ID=${channel.channelID}: compression=RAW, data=${dataLength} bytes`);
             } else if (compression === 1) {
                 // RLE compressed
-                // First, read row byte counts (2 bytes per row)
                 const rowByteCounts = [];
-
                 for (let y = 0; y < channelHeight; y++) {
-                    rowByteCounts.push(this.readUint16());
+                    rowByteCounts.push(this.version === 2 ? this.readUint32() : this.readUint16());
                 }
 
                 // Calculate total compressed data size
@@ -394,6 +440,17 @@ class PSDReader {
 
                 data = compressedData;
                 console.log(`  Channel ID=${channel.channelID}: compression=RLE, rows=${channelHeight}, compressed=${compressedSize} bytes, decompressed=${decompressedData.length} bytes`);
+            } else if (compression === 2 || compression === 3) {
+                data = this.readBytes(dataLength);
+                if (dataLength > 0 && channelWidth > 0 && channelHeight > 0) {
+                    const inflated = zlib.inflateSync(data);
+                    decompressedData = compression === 3
+                        ? undoHorizontalPrediction(inflated, channelWidth, channelHeight, this.depth === 16)
+                        : inflated;
+                } else {
+                    decompressedData = Buffer.alloc(0);
+                }
+                console.log(`  Channel ID=${channel.channelID}: compression=ZIP(${compression}), compressed=${dataLength} bytes, decompressed=${decompressedData.length} bytes`);
             } else {
                 // Unknown compression - just read raw bytes
                 data = this.readBytes(dataLength);
@@ -440,6 +497,7 @@ class PSDReader {
                 }
                 // n === -128 is a NOP
             }
+            inputOffset = rowEnd;
         }
 
         return Buffer.from(output);
@@ -466,6 +524,12 @@ class PSDReader {
     readUint32() {
         const value = this.buffer.readUInt32BE(this.offset);
         this.offset += 4;
+        return value;
+    }
+
+    readUint64() {
+        const value = Number(this.buffer.readBigUInt64BE(this.offset));
+        this.offset += 8;
         return value;
     }
 

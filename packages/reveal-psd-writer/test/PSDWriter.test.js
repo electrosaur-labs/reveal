@@ -601,3 +601,109 @@ describe('REGRESSION: Full Round-Trip', () => {
         expect(info.layerNames[0]).toBe('Original Image (Reference)');
     });
 });
+
+describe('ZIP compression, streaming writeToFile, and PSB auto-upgrade', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const PSDReader = require('../src/PSDReader');
+
+    it('compresses 16-bit masks with ZIP prediction (type 3) and round-trips exact mask values', async () => {
+        const width = 128, height = 96;
+        const pixelCount = width * height;
+        const mask = new Uint8Array(pixelCount);
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                mask[y * width + x] = x < width / 2 ? 255 : 0;
+            }
+        }
+
+        const rawWriter = new PSDWriter({ width, height, colorMode: 'lab', bitsPerChannel: 16, compression: 'none' });
+        rawWriter.addFillLayer({ name: '[1] #FFFFFF L100 a+0 b+0', color: { L: 100, a: 0, b: 0 }, mask: new Uint8Array(mask) });
+        addPreviewData(rawWriter);
+        const rawBuf = rawWriter.write();
+
+        const zipWriter = new PSDWriter({ width, height, colorMode: 'lab', bitsPerChannel: 16, compression: 'zip', dpi: 600 });
+        zipWriter.addFillLayer({ name: '[1] #FFFFFF L100 a+0 b+0', color: { L: 100, a: 0, b: 0 }, mask: new Uint8Array(mask) });
+        addPreviewData(zipWriter);
+
+        const tmpPath = path.join(os.tmpdir(), `reveal-zip-test-${Date.now()}.psd`);
+        try {
+            const writtenBytes = await zipWriter.writeToFile(tmpPath);
+            const zipBuf = fs.readFileSync(tmpPath);
+            expect(zipBuf.length).toBe(writtenBytes);
+            expect(zipBuf.length).toBeLessThan(rawBuf.length * 0.15);
+
+            const parsed = new PSDReader(zipBuf).read();
+            expect(parsed.header.version).toBe(1);
+            const maskChan = parsed.layerAndMaskInfo.layerInfo.layers[0].channelData.find((_, idx, arr) =>
+                parsed.layerAndMaskInfo.layerInfo.layers[0].channels[idx].channelID === -2
+            );
+            expect(maskChan.compression).toBe(3);
+            expect(maskChan.decompressedData.length).toBe(pixelCount * 2);
+            expect(maskChan.decompressedData.readUInt16BE(0)).toBe(0xFFFF);
+            expect(maskChan.decompressedData.readUInt16BE((width - 1) * 2)).toBe(0x0000);
+        } finally {
+            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        }
+    });
+
+    it('auto-promotes to PSB (version 2) when dimension exceeds 30,000 px', () => {
+        const width = 30004, height = 2;
+        const pixelCount = width * height;
+        const writer = new PSDWriter({ width, height, colorMode: 'lab', bitsPerChannel: 16, compression: 'zip' });
+        const mask = new Uint8Array(pixelCount);
+        mask.fill(255, 0, width);
+        writer.addFillLayer({ name: '[1] #000000 L0 a+0 b+0', color: { L: 0, a: 0, b: 0 }, mask });
+        addPreviewData(writer);
+
+        const buf = writer.write();
+        expect(buf.readUInt16BE(4)).toBe(2); // PSB version 2
+
+        const parsed = new PSDReader(buf).read();
+        expect(parsed.header.version).toBe(2);
+        expect(parsed.layerAndMaskInfo.layerInfo.layers).toHaveLength(1);
+    });
+
+    it('handles writeToFile PSB promotion on 16-bit RLE and repeat write() calls without null-mask crash', async () => {
+        const width = 30004, height = 2;
+        const pixelCount = width * height;
+        const writer = new PSDWriter({ width, height, colorMode: 'lab', bitsPerChannel: 16, compression: 'rle' });
+        const mask = new Uint8Array(pixelCount);
+        mask.fill(255, 0, width);
+        writer.addFillLayer({ name: '[1] #000000 L0 a+0 b+0', color: { L: 0, a: 0, b: 0 }, mask });
+        addPreviewData(writer);
+
+        const tmpPath = path.join(os.tmpdir(), `reveal-psb-rle-${Date.now()}.psb`);
+        try {
+            const bytes = await writer.writeToFile(tmpPath);
+            const diskBuf = fs.readFileSync(tmpPath);
+            expect(diskBuf.length).toBe(bytes);
+            expect(diskBuf.readUInt16BE(4)).toBe(2);
+
+            // Repeat write() on same instance must succeed idempotently
+            const memBuf = writer.write();
+            expect(memBuf.length).toBe(bytes);
+        } finally {
+            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        }
+    });
+
+    it('pads 8-bit ZIP layerInfo to an even byte boundary per Adobe PSD spec', () => {
+        const width = 13, height = 11;
+        const pixelCount = width * height;
+        const mask = new Uint8Array(pixelCount);
+        for (let i = 0; i < pixelCount; i++) mask[i] = (i * 37) & 0xFF;
+
+        const writer = new PSDWriter({ width, height, colorMode: 'lab', bitsPerChannel: 8, compression: 'zip' });
+        writer.addFillLayer({ name: 'Odd Zip 8bit', color: { L: 55, a: 12, b: -8 }, mask });
+        addPreviewData(writer);
+
+        const buf = writer.write();
+        const info = parsePsdStructure(buf);
+        expect(info.section5Compression).toBe(1); // RLE Section 5 aligned cleanly
+        const parsed = new PSDReader(buf).read();
+        expect(parsed.layerAndMaskInfo.layerInfo.length % 2).toBe(0);
+        expect(parsed.layerAndMaskInfo.layerInfo.layers[0].name).toBe('Odd Zip 8bit');
+    });
+});

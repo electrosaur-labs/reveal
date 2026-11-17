@@ -350,4 +350,48 @@ describe('Full Separation Verification Pipeline', () => {
         expect(report.trappingAudit.screenAudits).toBeDefined();
         expect(report.trappingAudit.compliant).toBe(true);
     });
+
+    it('inspects 16-bit raw (0), ZIP-predicted (3), PSB (v2), and non-even global tagged blocks without losing screens', () => {
+        const { PSDWriter } = require('@electrosaur-labs/psd-writer');
+        const { inspectPsd } = require('../../src/verify/psd-inspector');
+        const MIN_JPEG = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x00, 0x00, 0xFF, 0xD9]);
+        const w = 16, h = 16;
+        const m1 = new Uint8Array(w * h);
+        const m2 = new Uint8Array(w * h);
+        for (let i = 0; i < w * h; i++) {
+            if (i % w < 8) m1[i] = 255;
+            else m2[i] = 255;
+        }
+
+        for (const opts of [
+            { compression: 'none', psb: false },
+            { compression: 'zip', psb: false, dpi: 450 },
+            { compression: 'zip', psb: true, dpi: 600 },
+        ]) {
+            const writer = new PSDWriter({ width: w, height: h, colorMode: 'lab', bitsPerChannel: 16, ...opts });
+            writer.addFillLayer({ name: '[1] #FFFFFF L92 a+3 b-5', color: { L: 92, a: 3, b: -5 }, mask: new Uint8Array(m1) });
+            writer.addFillLayer({ name: 'Renamed By Artist', color: { L: 24.5, a: 18, b: -32 }, mask: new Uint8Array(m2) });
+            writer.setComposite(new Uint8Array(w * h * 3).fill(128));
+            writer.setThumbnail({ jpegData: MIN_JPEG, width: 2, height: 2 });
+
+            const psdBuf = writer.write();
+            const parsed = inspectPsd(psdBuf);
+            expect(parsed.screens).toHaveLength(2);
+            expect(parsed.screens[0].mask[0]).toBe(1);
+            expect(parsed.screens[0].mask[15]).toBe(0);
+            expect(parsed.screens[1].mask[0]).toBe(0);
+            expect(parsed.screens[1].mask[15]).toBe(1);
+            // Renamed layer recovers exact Lab from SoCo descriptor!
+            expect(parsed.screens[1].color.L).toBeCloseTo(24.5, 3);
+            expect(parsed.screens[1].color.a).toBeCloseTo(18, 3);
+            expect(parsed.screens[1].color.b).toBeCloseTo(-32, 3);
+        }
+
+        // Also verify flat PSD (layerAndMaskSectionLen === 0) returns 0 screens cleanly without reading Section 5 as layers
+        const flatWriter = new PSDWriter({ width: w, height: h, colorMode: 'lab', bitsPerChannel: 16, compression: 'zip', flat: true });
+        flatWriter.setComposite(new Uint8Array(w * h * 3).fill(128));
+        flatWriter.setThumbnail({ jpegData: MIN_JPEG, width: 2, height: 2 });
+        const flatParsed = inspectPsd(flatWriter.write());
+        expect(flatParsed.screens).toEqual([]);
+    });
 });

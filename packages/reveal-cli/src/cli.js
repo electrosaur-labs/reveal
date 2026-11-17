@@ -243,7 +243,7 @@ async function runSingle(lab16bit, width, height, basename, inputDir, inputForma
     // PSD
     if (options.formats.has('psd')) {
         const psdPath = path.join(outputDir, `${basename}_reveal.psd`);
-        const size = await writePsd(result.paletteLab, result.paletteRgb, result.masks, result.colorIndices, width, height, psdPath);
+        const size = await writePsd(result.paletteLab, result.paletteRgb, result.masks, result.colorIndices, width, height, psdPath, { dpi: result.config.imageDpi });
         log(`Wrote: ${psdPath} (${(size / 1024).toFixed(1)} KB)`);
         outputFiles.push(psdPath);
     }
@@ -350,7 +350,7 @@ async function runCompare(lab16bit, width, height, basename, inputDir, inputForm
             // Write requested formats to root too
             if (options.formats.has('psd')) {
                 const rootPsdPath = path.join(rootOutputDir, `${basename}_reveal.psd`);
-                await writePsd(result.paletteLab, result.paletteRgb, result.masks, result.colorIndices, width, height, rootPsdPath);
+                await writePsd(result.paletteLab, result.paletteRgb, result.masks, result.colorIndices, width, height, rootPsdPath, { dpi: result.config.imageDpi });
                 rootOutputFiles.push(path.basename(rootPsdPath));
             }
 
@@ -393,7 +393,7 @@ async function runCompare(lab16bit, width, height, basename, inputDir, inputForm
 
         if (options.formats.has('psd')) {
             await writePsd(result.paletteLab, result.paletteRgb, result.masks, result.colorIndices, width, height,
-                path.join(subDir, `${basename}.psd`));
+                path.join(subDir, `${basename}.psd`), { dpi: result.config.imageDpi });
         }
 
         if (options.formats.has('ora')) {

@@ -9,8 +9,13 @@
  * - https://www.fileformat.info/format/psd/egff.htm
  */
 
+const fs = require('fs');
+const zlib = require('zlib');
 const BinaryWriter = require('./BinaryWriter');
 const DescriptorWriter = require('./DescriptorWriter');
+
+const PSD_MAX_DIMENSION = 30000;
+const PSD_MAX_FILE_BYTES = 0x7FFFFFFF; // 2 GiB - 1 signed 32-bit PSD ceiling
 
 class PSDWriter {
     constructor(options = {}) {
@@ -23,10 +28,14 @@ class PSDWriter {
         this.height = options.height;
         this.colorMode = options.colorMode || 'lab';
         this.bitsPerChannel = options.bitsPerChannel || 8;
+        this.dpi = options.dpi && options.dpi > 0 ? options.dpi : 300;
+        this.xmp = options.xmp || null;
+        this.psb = options.psb !== undefined ? options.psb : 'auto'; // 'auto' | true | false
+        this._activeIsPsb = false;
         this.layers = [];
         this.nextLayerID = 1;  // Counter for unique layer IDs
         this.thumbnail = null;  // Optional JPEG thumbnail for Resource 1033
-        this.compression = options.compression !== undefined ? options.compression : 'rle';  // 'none' or 'rle'
+        this.compression = options.compression !== undefined ? options.compression : 'rle';  // 'none', 'rle', or 'zip'
         this.flatMode = options.flat || false;  // Flat mode: 3 channels, minimal layers, better QuickLook support
         this.compositePixels = null;  // For flat mode: store composite pixels directly
 
@@ -119,7 +128,7 @@ class PSDWriter {
      * @returns {Object} { rowByteCounts: Uint16Array, compressedData: Buffer, totalSize: number }
      */
     _compressChannelRLE(channelData, bytesPerPixel) {
-        const rowByteCounts = new Uint16Array(this.height);
+        const rowByteCounts = new Uint32Array(this.height);
         const compressedRows = [];
 
         const rowBytes = this.width * bytesPerPixel;
@@ -135,14 +144,101 @@ class PSDWriter {
         }
 
         const compressedData = Buffer.concat(compressedRows);
-        // Total size: 2 (compression type) + height*2 (row counts) + compressed data
-        const totalSize = 2 + (this.height * 2) + compressedData.length;
+        const countBytesPerRow = this._activeIsPsb ? 4 : 2;
+        // Total size: 2 (compression type) + height*countBytesPerRow + compressed data
+        const totalSize = 2 + (this.height * countBytesPerRow) + compressedData.length;
 
         return {
             rowByteCounts,
             compressedData,
             totalSize
         };
+    }
+
+    /**
+     * Compress a planar channel using ZIP (compression=2 for 8-bit, compression=3
+     * horizontal-delta prediction for 16-bit). Matches Photoshop's native 16-bit
+     * layer/mask compression without PackBits uint16 scanline length limits.
+     */
+    _compressChannelZipSync(channelData, width, height, bytesPerPixel) {
+        if (bytesPerPixel === 2) {
+            const delta = Buffer.allocUnsafe(width * height * 2);
+            const rowStride = width * 2;
+            for (let y = 0; y < height; y++) {
+                const rowOff = y * rowStride;
+                let prev = channelData.readUInt16BE(rowOff);
+                delta.writeUInt16BE(prev, rowOff);
+                for (let x = 1; x < width; x++) {
+                    const off = rowOff + x * 2;
+                    const cur = channelData.readUInt16BE(off);
+                    delta.writeUInt16BE((cur - prev) & 0xFFFF, off);
+                    prev = cur;
+                }
+            }
+            const compressedData = zlib.deflateSync(delta);
+            return { zipCompression: 3, compressedData, totalSize: 2 + compressedData.length };
+        }
+        const compressedData = zlib.deflateSync(channelData);
+        return { zipCompression: 2, compressedData, totalSize: 2 + compressedData.length };
+    }
+
+    /**
+     * Compress an 8-bit or 16-bit mask into 16-bit ZIP-predicted format (compression=3)
+     * in bounded row batches so gigapixel masks never allocate a multi-GB buffer.
+     */
+    async _compressMask16ZipStream(mask, maskIs8bit) {
+        const width = this.width;
+        const height = this.height;
+        const rowStride = width * 2;
+        const batchRows = Math.max(1, Math.min(256, Math.floor((8 * 1024 * 1024) / Math.max(rowStride, 1))));
+        const deflater = zlib.createDeflate();
+        const chunks = [];
+        deflater.on('data', (c) => chunks.push(c));
+        const done = new Promise((resolve, reject) => {
+            deflater.on('end', resolve);
+            deflater.on('error', reject);
+        });
+
+        for (let y0 = 0; y0 < height; y0 += batchRows) {
+            const rows = Math.min(batchRows, height - y0);
+            const deltaBatch = Buffer.allocUnsafe(rows * rowStride);
+            for (let r = 0; r < rows; r++) {
+                const y = y0 + r;
+                const dstRow = r * rowStride;
+                if (maskIs8bit) {
+                    const srcRow = y * width;
+                    let prev = mask[srcRow] * 257;
+                    deltaBatch.writeUInt16BE(prev, dstRow);
+                    for (let x = 1; x < width; x++) {
+                        const cur = mask[srcRow + x] * 257;
+                        deltaBatch.writeUInt16BE((cur - prev) & 0xFFFF, dstRow + x * 2);
+                        prev = cur;
+                    }
+                } else {
+                    const srcRow = y * rowStride;
+                    let prev = (mask[srcRow] << 8) | mask[srcRow + 1];
+                    deltaBatch.writeUInt16BE(prev, dstRow);
+                    for (let x = 1; x < width; x++) {
+                        const off = srcRow + x * 2;
+                        const cur = (mask[off] << 8) | mask[off + 1];
+                        deltaBatch.writeUInt16BE((cur - prev) & 0xFFFF, dstRow + x * 2);
+                        prev = cur;
+                    }
+                }
+            }
+            if (!deflater.write(deltaBatch)) {
+                await new Promise((resolve, reject) => {
+                    const onDrain = () => { deflater.removeListener('error', onErr); resolve(); };
+                    const onErr = (err) => { deflater.removeListener('drain', onDrain); reject(err); };
+                    deflater.once('drain', onDrain);
+                    deflater.once('error', onErr);
+                });
+            }
+        }
+        deflater.end();
+        await done;
+        const compressedData = Buffer.concat(chunks);
+        return { zipCompression: 3, compressedData, totalSize: 2 + compressedData.length };
     }
 
     /**
@@ -153,8 +249,18 @@ class PSDWriter {
         const pixelCount = this.width * this.height;
         const bytesPerPixel = this.bitsPerChannel === 16 ? 2 : 1;
         const useRLE = this.compression === 'rle';
+        const useZIP = this.compression === 'zip';
 
         for (const layer of this.layers) {
+            if (layer._channelDataPrepared) {
+                const countBytesPerRow = this._activeIsPsb ? 4 : 2;
+                for (const ch of layer._channelData) {
+                    if (ch.rowByteCounts) {
+                        ch.totalSize = 2 + (this.height * countBytesPerRow) + ch.compressedData.length;
+                    }
+                }
+                continue;
+            }
             const isPixelLayer = layer.type === 'pixel';
             layer._channelData = [];
 
@@ -167,10 +273,8 @@ class PSDWriter {
                     const b_channel = Buffer.alloc(pixelCount * 2);
 
                     if (layer.pixels16bit) {
-                        // Native 16-bit format: pixels are already in 16-bit big-endian (L, a, b interleaved)
                         for (let i = 0; i < pixelCount; i++) {
                             transparency.writeUInt16BE(65535, i * 2);
-                            // Copy 16-bit values directly (6 bytes per pixel: L(2) + a(2) + b(2))
                             L_channel[i * 2] = layer.pixels[i * 6];
                             L_channel[i * 2 + 1] = layer.pixels[i * 6 + 1];
                             a_channel[i * 2] = layer.pixels[i * 6 + 2];
@@ -179,7 +283,6 @@ class PSDWriter {
                             b_channel[i * 2 + 1] = layer.pixels[i * 6 + 5];
                         }
                     } else {
-                        // 8-bit encoding: scale to 16-bit
                         for (let i = 0; i < pixelCount; i++) {
                             transparency.writeUInt16BE(65535, i * 2);
                             L_channel.writeUInt16BE(Math.round((layer.pixels[i * 3] / 255) * 65535), i * 2);
@@ -188,13 +291,17 @@ class PSDWriter {
                         }
                     }
 
-                    if (useRLE) {
+                    if (useZIP) {
+                        layer._channelData.push(this._compressChannelZipSync(transparency, this.width, this.height, 2));
+                        layer._channelData.push(this._compressChannelZipSync(L_channel, this.width, this.height, 2));
+                        layer._channelData.push(this._compressChannelZipSync(a_channel, this.width, this.height, 2));
+                        layer._channelData.push(this._compressChannelZipSync(b_channel, this.width, this.height, 2));
+                    } else if (useRLE) {
                         layer._channelData.push(this._compressChannelRLE(transparency, 2));
                         layer._channelData.push(this._compressChannelRLE(L_channel, 2));
                         layer._channelData.push(this._compressChannelRLE(a_channel, 2));
                         layer._channelData.push(this._compressChannelRLE(b_channel, 2));
                     } else {
-                        // Uncompressed: size = 2 (compression) + data length
                         layer._channelData.push({ totalSize: 2 + transparency.length, raw: transparency });
                         layer._channelData.push({ totalSize: 2 + L_channel.length, raw: L_channel });
                         layer._channelData.push({ totalSize: 2 + a_channel.length, raw: a_channel });
@@ -207,26 +314,59 @@ class PSDWriter {
                     layer._channelData.push({ totalSize: 2, empty: true });
                     layer._channelData.push({ totalSize: 2, empty: true });
 
-                    // Mask channel — convert 8-bit mask to 16-bit on the fly if needed
-                    let maskData = layer.mask;
-                    if (layer.maskIs8bit) {
-                        const mask16 = Buffer.alloc(pixelCount * 2);
-                        for (let i = 0; i < pixelCount; i++) {
-                            mask16.writeUInt16BE(maskData[i] * 257, i * 2);
+                    if (useZIP) {
+                        // Compute 16-bit delta directly row-by-row without keeping an extra mask16 copy
+                        const rowStride = this.width * 2;
+                        const delta = Buffer.allocUnsafe(pixelCount * 2);
+                        const maskSrc = layer.mask;
+                        if (layer.maskIs8bit) {
+                            for (let y = 0; y < this.height; y++) {
+                                const srcRow = y * this.width;
+                                const dstRow = y * rowStride;
+                                let prev = maskSrc[srcRow] * 257;
+                                delta.writeUInt16BE(prev, dstRow);
+                                for (let x = 1; x < this.width; x++) {
+                                    const cur = maskSrc[srcRow + x] * 257;
+                                    delta.writeUInt16BE((cur - prev) & 0xFFFF, dstRow + x * 2);
+                                    prev = cur;
+                                }
+                            }
+                        } else {
+                            for (let y = 0; y < this.height; y++) {
+                                const rowOff = y * rowStride;
+                                let prev = (maskSrc[rowOff] << 8) | maskSrc[rowOff + 1];
+                                delta.writeUInt16BE(prev, rowOff);
+                                for (let x = 1; x < this.width; x++) {
+                                    const off = rowOff + x * 2;
+                                    const cur = (maskSrc[off] << 8) | maskSrc[off + 1];
+                                    delta.writeUInt16BE((cur - prev) & 0xFFFF, off);
+                                    prev = cur;
+                                }
+                            }
                         }
-                        maskData = mask16;
-                        layer.mask = null; // Free 8-bit mask — no longer needed
-                    }
-                    if (useRLE) {
-                        layer._channelData.push(this._compressChannelRLE(maskData, 2));
+                        const compressedData = zlib.deflateSync(delta);
+                        layer.mask = null;
+                        layer._channelData.push({ zipCompression: 3, compressedData, totalSize: 2 + compressedData.length });
                     } else {
-                        layer._channelData.push({ totalSize: 2 + maskData.length, raw: maskData });
+                        let maskData = layer.mask;
+                        if (layer.maskIs8bit) {
+                            const mask16 = Buffer.alloc(pixelCount * 2);
+                            for (let i = 0; i < pixelCount; i++) {
+                                mask16.writeUInt16BE(maskData[i] * 257, i * 2);
+                            }
+                            maskData = mask16;
+                            layer.mask = null;
+                        }
+                        if (useRLE) {
+                            layer._channelData.push(this._compressChannelRLE(maskData, 2));
+                        } else {
+                            layer._channelData.push({ totalSize: 2 + maskData.length, raw: maskData });
+                        }
                     }
                 }
             } else {
                 // 8-bit mode
                 if (isPixelLayer) {
-                    // 8-bit pixel layer: extract planar channels from interleaved Lab pixels
                     const transparency = Buffer.alloc(pixelCount, 255);
                     const L_channel = Buffer.alloc(pixelCount);
                     const a_channel = Buffer.alloc(pixelCount);
@@ -238,7 +378,12 @@ class PSDWriter {
                         b_channel[i] = layer.pixels[i * 3 + 2];
                     }
 
-                    if (useRLE) {
+                    if (useZIP) {
+                        layer._channelData.push(this._compressChannelZipSync(transparency, this.width, this.height, 1));
+                        layer._channelData.push(this._compressChannelZipSync(L_channel, this.width, this.height, 1));
+                        layer._channelData.push(this._compressChannelZipSync(a_channel, this.width, this.height, 1));
+                        layer._channelData.push(this._compressChannelZipSync(b_channel, this.width, this.height, 1));
+                    } else if (useRLE) {
                         layer._channelData.push(this._compressChannelRLE(transparency, 1));
                         layer._channelData.push(this._compressChannelRLE(L_channel, 1));
                         layer._channelData.push(this._compressChannelRLE(a_channel, 1));
@@ -250,13 +395,18 @@ class PSDWriter {
                         layer._channelData.push({ totalSize: 2 + b_channel.length, raw: b_channel });
                     }
                 } else {
-                    // 8-bit fill layer: solid color channels + mask
                     const transparency = Buffer.alloc(pixelCount, 255);
                     const L_channel = Buffer.alloc(pixelCount, Math.round((layer.color.L / 100) * 255));
                     const a_channel = Buffer.alloc(pixelCount, Math.round(layer.color.a + 128));
                     const b_channel = Buffer.alloc(pixelCount, Math.round(layer.color.b + 128));
 
-                    if (useRLE) {
+                    if (useZIP) {
+                        layer._channelData.push(this._compressChannelZipSync(transparency, this.width, this.height, 1));
+                        layer._channelData.push(this._compressChannelZipSync(L_channel, this.width, this.height, 1));
+                        layer._channelData.push(this._compressChannelZipSync(a_channel, this.width, this.height, 1));
+                        layer._channelData.push(this._compressChannelZipSync(b_channel, this.width, this.height, 1));
+                        layer._channelData.push(this._compressChannelZipSync(layer.mask, this.width, this.height, 1));
+                    } else if (useRLE) {
                         layer._channelData.push(this._compressChannelRLE(transparency, 1));
                         layer._channelData.push(this._compressChannelRLE(L_channel, 1));
                         layer._channelData.push(this._compressChannelRLE(a_channel, 1));
@@ -271,6 +421,7 @@ class PSDWriter {
                     }
                 }
             }
+            layer._channelDataPrepared = true;
         }
     }
 
@@ -350,8 +501,14 @@ class PSDWriter {
             );
         }
 
-        // Accept buffer by reference to avoid copying large pixel data
-        const pixelBuf = pixels16bit || (Buffer.isBuffer(options.pixels) ? options.pixels : Buffer.from(options.pixels));
+        // Accept buffer/view by reference to avoid copying large pixel data
+        const pixelBuf = pixels16bit || (
+            Buffer.isBuffer(options.pixels)
+                ? options.pixels
+                : (ArrayBuffer.isView(options.pixels)
+                    ? Buffer.from(options.pixels.buffer, options.pixels.byteOffset, options.pixels.byteLength)
+                    : Buffer.from(options.pixels))
+        );
         this.layers.push({
             id: this.nextLayerID++,
             name: options.name,
@@ -392,8 +549,12 @@ class PSDWriter {
         if (pixels.length !== expectedSize) {
             throw new Error(`Composite must be ${expectedSize} bytes (${this.width}×${this.height}×3), got ${pixels.length}`);
         }
-        // Accept buffer by reference to avoid copying large data
-        this.compositePixels = Buffer.isBuffer(pixels) ? pixels : Buffer.from(pixels);
+        // Accept buffer/view by reference to avoid copying large data
+        this.compositePixels = Buffer.isBuffer(pixels)
+            ? pixels
+            : (ArrayBuffer.isView(pixels)
+                ? Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength)
+                : Buffer.from(pixels));
     }
 
     /**
@@ -411,15 +572,7 @@ class PSDWriter {
         this.compositePixels16bit = true;
     }
 
-    /**
-     * Write complete PSD file
-     *
-     * @returns {Buffer} Complete PSD file data
-     */
-    write() {
-        // Guard: refuse to write PSDs without composite + thumbnail.
-        // Silently omitting these produces files with no QuickLook preview
-        // and no Finder icon. This has caused repeated bugs — enforce it.
+    _validateWriteReady() {
         if (!this.compositePixels) {
             throw new Error(
                 'PSDWriter: setComposite() must be called before write(). ' +
@@ -438,43 +591,246 @@ class PSDWriter {
                 'Use { flat: true } for layerless composite-only PSDs.'
             );
         }
+    }
+
+    /**
+     * Encode Section 5 (merged composite + extra opaque alpha channels) as PackBits RLE
+     * directly row-by-row from compositePixels without allocating full-canvas planar buffers,
+     * and reusing a single encoded row across all opaque alpha scanlines.
+     */
+    _encodeSection5RleRows() {
+        const width = this.width;
+        const height = this.height;
+        const extraAlphaCount = this.layers.length > 0 ? Math.min(this.layers.length, 4) : 0;
+        const pixelLayer = this.compositePixels ? null : this.layers.find(l => l.type === 'pixel');
+        const pixelSource = this.compositePixels || (pixelLayer ? pixelLayer.pixels : null);
+        const compositeIs16bit = (pixelLayer && pixelLayer.pixels16bit) || (this.compositePixels && this.compositePixels16bit);
+
+        const channelRows = []; // Array of { counts: Uint32Array, rows: Buffer[], sharedRow?: Buffer }
+        let maxRowBytes = 0;
+        let totalCompressedPayload = 0;
+
+        if (this.bitsPerChannel === 16) {
+            const rowBuf = Buffer.allocUnsafe(width * 2);
+            for (let ch = 0; ch < 3; ch++) {
+                const counts = new Uint32Array(height);
+                const rows = new Array(height);
+                const neutralVal = ch === 0 ? 65535 : 32768;
+                for (let y = 0; y < height; y++) {
+                    if (pixelSource) {
+                        if (compositeIs16bit) {
+                            const srcRow = y * width * 6 + ch * 2;
+                            for (let x = 0; x < width; x++) {
+                                rowBuf[x * 2] = pixelSource[srcRow + x * 6];
+                                rowBuf[x * 2 + 1] = pixelSource[srcRow + x * 6 + 1];
+                            }
+                        } else {
+                            const srcRow = y * width * 3 + ch;
+                            for (let x = 0; x < width; x++) {
+                                const v = pixelSource[srcRow + x * 3];
+                                rowBuf[x * 2] = v;
+                                rowBuf[x * 2 + 1] = v; // v * 257
+                            }
+                        }
+                    } else {
+                        for (let x = 0; x < width; x++) {
+                            rowBuf.writeUInt16BE(neutralVal, x * 2);
+                        }
+                    }
+                    const enc = this._packBitsEncode(rowBuf);
+                    rows[y] = enc;
+                    counts[y] = enc.length;
+                    totalCompressedPayload += enc.length;
+                    if (enc.length > maxRowBytes) maxRowBytes = enc.length;
+                }
+                channelRows.push({ counts, rows });
+            }
+
+            if (extraAlphaCount > 0) {
+                rowBuf.fill(0xFF); // 65535 opaque
+                const encAlphaRow = this._packBitsEncode(rowBuf);
+                if (encAlphaRow.length > maxRowBytes) maxRowBytes = encAlphaRow.length;
+                const alphaCounts = new Uint32Array(height).fill(encAlphaRow.length);
+                for (let a = 0; a < extraAlphaCount; a++) {
+                    totalCompressedPayload += encAlphaRow.length * height;
+                    channelRows.push({ counts: alphaCounts, sharedRow: encAlphaRow });
+                }
+            }
+        } else {
+            const rowBuf = Buffer.allocUnsafe(width);
+            for (let ch = 0; ch < 3; ch++) {
+                const counts = new Uint32Array(height);
+                const rows = new Array(height);
+                for (let y = 0; y < height; y++) {
+                    if (pixelSource) {
+                        const srcRow = y * width * 3 + ch;
+                        for (let x = 0; x < width; x++) {
+                            rowBuf[x] = pixelSource[srcRow + x * 3];
+                        }
+                    } else {
+                        rowBuf.fill(128);
+                    }
+                    const enc = this._packBitsEncode(rowBuf);
+                    rows[y] = enc;
+                    counts[y] = enc.length;
+                    totalCompressedPayload += enc.length;
+                    if (enc.length > maxRowBytes) maxRowBytes = enc.length;
+                }
+                channelRows.push({ counts, rows });
+            }
+
+            if (extraAlphaCount > 0) {
+                rowBuf.fill(255);
+                const encAlphaRow = this._packBitsEncode(rowBuf);
+                if (encAlphaRow.length > maxRowBytes) maxRowBytes = encAlphaRow.length;
+                const alphaCounts = new Uint32Array(height).fill(encAlphaRow.length);
+                for (let a = 0; a < extraAlphaCount; a++) {
+                    totalCompressedPayload += encAlphaRow.length * height;
+                    channelRows.push({ counts: alphaCounts, sharedRow: encAlphaRow });
+                }
+            }
+        }
+
+        return { channelRows, maxRowBytes, totalCompressedPayload };
+    }
+
+    _determinePsbMode(sec5RleInfo) {
+        if (this.psb === true) return true;
+        if (this.psb === false) return false;
+        if (this.width > PSD_MAX_DIMENSION || this.height > PSD_MAX_DIMENSION) return true;
+        if (sec5RleInfo && sec5RleInfo.maxRowBytes > 65535) return true;
+
+        let layerBytes = 1024 +
+            (this.thumbnail ? 38 + this.thumbnail.jpegData.length : 0) +
+            (this.xmp ? 12 + (Buffer.isBuffer(this.xmp) ? this.xmp.length : Buffer.byteLength(String(this.xmp), 'utf8')) : 0);
+        for (const lyr of this.layers) {
+            if (lyr._channelData) {
+                for (const ch of lyr._channelData) {
+                    layerBytes += ch.totalSize;
+                    if (ch.rowByteCounts) {
+                        for (let y = 0; y < ch.rowByteCounts.length; y++) {
+                            if (ch.rowByteCounts[y] > 65535) return true;
+                        }
+                    }
+                }
+            }
+        }
+        const extraAlphaCount = this.layers.length > 0 ? Math.min(this.layers.length, 4) : 0;
+        const totalChannels = 3 + extraAlphaCount;
+        const bytesPerSample = this.bitsPerChannel === 16 ? 2 : 1;
+        const sec5Bytes = sec5RleInfo
+            ? 2 + totalChannels * this.height * 2 + sec5RleInfo.totalCompressedPayload
+            : 2 + totalChannels * this.width * this.height * bytesPerSample;
+
+        return (layerBytes + sec5Bytes + 65536) > PSD_MAX_FILE_BYTES;
+    }
+
+    /**
+     * Write complete PSD/PSB file in memory and return a Buffer.
+     * For monumental (> 100 MP) images, prefer `await writer.writeToFile(filePath)`
+     * which streams directly to disk without a contiguous Buffer allocation.
+     *
+     * @returns {Buffer} Complete PSD/PSB file data
+     */
+    write() {
+        this._validateWriteReady();
+
+        const useSec5RLE = this.compression === 'rle' || this.compression === 'zip';
+        const sec5RleInfo = useSec5RLE ? this._encodeSection5RleRows() : null;
+
+        this._activeIsPsb = this.psb === true || (this.psb === 'auto' && (this.width > PSD_MAX_DIMENSION || this.height > PSD_MAX_DIMENSION));
+        if (!this.flatMode) {
+            this._prepareLayerChannelData();
+        }
+        const needPsb = this._determinePsbMode(sec5RleInfo);
+        if (needPsb !== this._activeIsPsb) {
+            this._activeIsPsb = needPsb;
+            if (!this.flatMode) {
+                this._prepareLayerChannelData();
+            }
+        }
 
         const writer = new BinaryWriter();
-
-        // PSD file has 5 sections:
         this._writeHeader(writer);
         this._writeColorModeData(writer);
         this._writeImageResources(writer);
         this._writeLayerAndMaskInfo(writer);
-        this._writeImageData(writer);
+        this._writeImageData(writer, sec5RleInfo);
 
         return writer.toBuffer();
     }
 
     /**
-     * Section 1: File Header (26 bytes)
+     * Stream complete PSD/PSB file directly to `filePath` without concatenating
+     * a giant Buffer in memory (prevents > 2 GB / > 4 GB Buffer & PSD ceiling crashes).
      *
-     * Signature: '8BPS' (4 bytes)
-     * Version: 1 (2 bytes)
-     * Reserved: zeros (6 bytes)
-     * Channels: 3 for Lab (2 bytes)
-     * Height: (4 bytes)
-     * Width: (4 bytes)
-     * Depth: 8 (2 bytes)
-     * Mode: 9 for Lab (2 bytes)
+     * @param {string} filePath
+     * @returns {Promise<number>} Total file size in bytes
+     */
+    async writeToFile(filePath) {
+        this._validateWriteReady();
+
+        // Stream-compress 16-bit ZIP masks in bounded row batches when compression === 'zip'
+        if (!this.flatMode && this.compression === 'zip' && this.bitsPerChannel === 16) {
+            for (const layer of this.layers) {
+                if (layer.type !== 'pixel' && !layer._channelDataPrepared) {
+                    layer._channelData = [
+                        { totalSize: 2, empty: true },
+                        { totalSize: 2, empty: true },
+                        { totalSize: 2, empty: true },
+                        { totalSize: 2, empty: true },
+                        await this._compressMask16ZipStream(layer.mask, layer.maskIs8bit)
+                    ];
+                    layer.mask = null;
+                    layer._channelDataPrepared = true;
+                }
+            }
+        }
+
+        const useSec5RLE = this.compression === 'rle' || this.compression === 'zip';
+        const sec5RleInfo = useSec5RLE ? this._encodeSection5RleRows() : null;
+
+        this._activeIsPsb = this.psb === true || (this.psb === 'auto' && (this.width > PSD_MAX_DIMENSION || this.height > PSD_MAX_DIMENSION));
+        if (!this.flatMode) {
+            this._prepareLayerChannelData();
+        }
+        const needPsb = this._determinePsbMode(sec5RleInfo);
+        if (needPsb !== this._activeIsPsb) {
+            this._activeIsPsb = needPsb;
+            if (!this.flatMode) {
+                this._prepareLayerChannelData();
+            }
+        }
+
+        const headerWriter = new BinaryWriter();
+        this._writeHeader(headerWriter);
+        this._writeColorModeData(headerWriter);
+        this._writeImageResources(headerWriter);
+        this._writeLayerAndMaskInfo(headerWriter);
+
+        const fd = fs.openSync(filePath, 'w');
+        let totalWritten = 0;
+        try {
+            totalWritten += headerWriter.writeToFd(fd);
+            totalWritten += this._streamImageDataToFd(fd, sec5RleInfo);
+        } finally {
+            fs.closeSync(fd);
+        }
+        return totalWritten;
+    }
+
+    /**
+     * Section 1: File Header (26 bytes)
      */
     _writeHeader(writer) {
         writer.writeString('8BPS');  // Signature
-        writer.writeUint16(1);        // Version (always 1 for PSD)
+        writer.writeUint16(this._activeIsPsb ? 2 : 1); // 1 = PSD, 2 = PSB (Large Document Format)
 
         // Reserved: 6 bytes of zeros
         for (let i = 0; i < 6; i++) {
             writer.writeUint8(0);
         }
 
-        // Channels: 3 for Lab (L,a,b) + extra alpha channels for layered documents.
-        // Photoshop requires Section 5 image data to match this channel count exactly.
-        // Extra channels are opaque alpha (255) — they don't affect the composite image.
         const extraAlphaCount = this.layers.length > 0 ? Math.min(this.layers.length, 4) : 0;
         const channelCount = 3 + extraAlphaCount;
         writer.writeUint16(channelCount);
@@ -511,14 +867,15 @@ class PSDWriter {
         // Data length: 16 bytes
         writer.writeUint32(16);
 
-        // Resolution: 300 DPI (fixed-point 16.16 format)
+        // Resolution: fixed-point 16.16 format
+        const fixedDpi = Math.round(this.dpi * 65536) >>> 0;
         // Horizontal resolution
-        writer.writeUint32(0x012c0000); // 300.0 DPI (300 << 16)
+        writer.writeUint32(fixedDpi);
         writer.writeUint16(1);          // Unit: 1 = pixels/inch
         writer.writeUint16(1);          // Width unit: 1 = inches
 
         // Vertical resolution
-        writer.writeUint32(0x012c0000); // 300.0 DPI (300 << 16)
+        writer.writeUint32(fixedDpi);
         writer.writeUint16(1);          // Unit: 1 = pixels/inch
         writer.writeUint16(1);          // Height unit: 1 = inches
 
@@ -538,6 +895,20 @@ class PSDWriter {
             'hex'
         );
         writer.writeBytes(displayInfo);
+
+        // Resource 1060: XMP Metadata (optional separation manifest)
+        if (this.xmp) {
+            const xmpBuf = Buffer.isBuffer(this.xmp) ? this.xmp : Buffer.from(String(this.xmp), 'utf8');
+            writer.writeString('8BIM');
+            writer.writeUint16(1060);
+            writer.writeUint8(0);
+            writer.writeUint8(0);
+            writer.writeUint32(xmpBuf.length);
+            writer.writeBytes(xmpBuf);
+            if (xmpBuf.length % 2 !== 0) {
+                writer.writeUint8(0);
+            }
+        }
 
         // Resource 1033: Thumbnail (JPEG) - for Adobe dialogs and Finder preview
         if (this.thumbnail) {
@@ -605,23 +976,22 @@ class PSDWriter {
      * This is the most complex section, containing all layer data
      */
     _writeLayerAndMaskInfo(writer) {
+        const isPsb = this._activeIsPsb;
+        const lenFieldSize = isPsb ? 8 : 4;
         const startPos = writer.tell();
-        const updateSectionLength = writer.reserveUint32();
+        const updateSectionLength = isPsb ? writer.reserveUint64() : writer.reserveUint32();
 
         if (this.flatMode) {
-            // Flat mode: minimal layer/mask section for QuickLook compatibility
-            // Just write empty layer info and global mask
-            writer.writeUint32(0);  // Layer info length = 0
-            writer.writeUint32(0);  // Global layer mask length = 0
+            if (isPsb) writer.writeUint64(0); else writer.writeUint32(0);
+            writer.writeUint32(0);  // Global layer mask length = 0 (always 4 bytes)
         } else if (this.bitsPerChannel === 16) {
-            // 16-bit format: empty layer info, use Lr16 block
-            writer.writeUint32(0);  // Layer info length = 0
-            writer.writeUint32(0);  // Global mask length = 0
+            if (isPsb) writer.writeUint64(0); else writer.writeUint32(0);  // Layer info length = 0
+            writer.writeUint32(0);  // Global mask length = 0 (always 4 bytes)
 
-            // Mt16 block (empty marker)
+            // Mt16 block (empty marker; 8-byte length in PSB)
             writer.writeString('8BIM');
             writer.writeString('Mt16');
-            writer.writeUint32(0);  // Length = 0
+            if (isPsb) writer.writeUint64(0); else writer.writeUint32(0);
 
             // Lr16 block with actual layer data
             this._writeLr16Block(writer);
@@ -634,45 +1004,38 @@ class PSDWriter {
             writer.writeUint32(0);  // Global mask length = 0
         }
 
-        // Update section length (total bytes after the length field)
-        const sectionLength = writer.tell() - startPos - 4;
+        const sectionLength = writer.tell() - startPos - lenFieldSize;
         updateSectionLength(sectionLength);
     }
 
     /**
-     * Write Lr16 block (16-bit layer data)
+     * Write Lr16 block (16-bit layer data) directly without a duplicate buffer copy.
      */
     _writeLr16Block(writer) {
+        const isPsb = this._activeIsPsb;
+        const lenFieldSize = isPsb ? 8 : 4;
         writer.writeString('8BIM');
         writer.writeString('Lr16');
 
-        // Pre-compute all channel data (needed for sizes in layer records)
         this._prepareLayerChannelData();
 
-        // Write Lr16 data to separate buffer to calculate length
-        const lr16Writer = new BinaryWriter();
+        const lr16LenStart = writer.tell();
+        const updateLr16Len = isPsb ? writer.reserveUint64() : writer.reserveUint32();
 
-        // Layer count (negative indicates transparency data)
-        lr16Writer.writeInt16(-this.layers.length);
+        writer.writeInt16(-this.layers.length);
 
-        // Write each layer record
         for (const layer of this.layers) {
-            this._writeLayerRecord(lr16Writer, layer);
+            this._writeLayerRecord(writer, layer);
         }
 
-        // Write channel image data for each layer
         for (const layer of this.layers) {
-            this._writeLayerChannelData(lr16Writer, layer);
+            this._writeLayerChannelData(writer, layer);
         }
 
-        const lr16Data = lr16Writer.toBuffer();
+        const lr16ByteLen = writer.tell() - lr16LenStart - lenFieldSize;
+        updateLr16Len(lr16ByteLen);
 
-        // Write Lr16 length and data
-        writer.writeUint32(lr16Data.length);
-        writer.writeBytes(lr16Data);
-
-        // Add padding for 4-byte alignment (PSD spec requirement for tagged blocks)
-        const padding = (4 - (lr16Data.length % 4)) % 4;
+        const padding = (4 - (lr16ByteLen % 4)) % 4;
         for (let i = 0; i < padding; i++) {
             writer.writeUint8(0);
         }
@@ -680,25 +1043,22 @@ class PSDWriter {
 
     /**
      * Write global layer mask info block (LMsk) for 16-bit files
-     * This block is expected by Photoshop and prevents "corrupt layers" warning
      */
     _writeGlobalLayerMask(writer) {
-        // LMsk tagged block
         writer.writeString('8BIM');
         writer.writeString('LMsk');
-        writer.writeUint32(14);  // Length: 14 bytes
+        if (this._activeIsPsb) writer.writeUint64(14); else writer.writeUint32(14);
 
-        // Global layer mask data (14 bytes) - values from reference file
-        writer.writeUint16(0);     // Overlay color space (0 = no color selected)
-        writer.writeUint16(0xFFFF);  // Color component 1 (red)
-        writer.writeUint16(0);     // Color component 2 (green)
-        writer.writeUint16(0);     // Color component 3 (blue)
-        writer.writeUint16(0);     // Color component 4 (alpha)
-        writer.writeUint16(50);    // Opacity (50)
-        writer.writeUint8(128);    // Kind (128 = 0x80)
-        writer.writeUint8(0);      // Reserved
+        writer.writeUint16(0);
+        writer.writeUint16(0xFFFF);
+        writer.writeUint16(0);
+        writer.writeUint16(0);
+        writer.writeUint16(0);
+        writer.writeUint16(50);
+        writer.writeUint8(128);
+        writer.writeUint8(0);
 
-        // Padding to 4-byte boundary (block is 26 bytes, needs 2 bytes padding)
+        // Pad 14-byte payload to 4-byte boundary (+2 bytes)
         writer.writeUint8(0);
         writer.writeUint8(0);
     }
@@ -707,27 +1067,28 @@ class PSDWriter {
      * Write layer info subsection
      */
     _writeLayerInfo(writer) {
+        const isPsb = this._activeIsPsb;
+        const lenFieldSize = isPsb ? 8 : 4;
         const startPos = writer.tell();
-        const updateLayerInfoLength = writer.reserveUint32();
+        const updateLayerInfoLength = isPsb ? writer.reserveUint64() : writer.reserveUint32();
 
-        // Pre-compute all channel data (needed for sizes in layer records)
         this._prepareLayerChannelData();
 
-        // Layer count (negative indicates transparency data)
         writer.writeInt16(-this.layers.length);
 
-        // Write each layer record
         for (const layer of this.layers) {
             this._writeLayerRecord(writer, layer);
         }
 
-        // Write channel image data for each layer
         for (const layer of this.layers) {
             this._writeLayerChannelData(writer, layer);
         }
 
-        // Update layer info length (total bytes after the length field)
-        const layerInfoLength = writer.tell() - startPos - 4;
+        // Adobe PSD/PSB spec: Layer Info length must be rounded up to a multiple of 2
+        if ((writer.tell() - startPos - lenFieldSize) % 2 !== 0) {
+            writer.writeUint8(0);
+        }
+        const layerInfoLength = writer.tell() - startPos - lenFieldSize;
         updateLayerInfoLength(layerInfoLength);
     }
 
@@ -764,26 +1125,31 @@ class PSDWriter {
         // Channel information
         // Format: Channel ID (2 bytes) + Length (4 bytes)
 
+        const writeChanLen = (sz) => {
+            if (this._activeIsPsb) writer.writeUint64(sz);
+            else writer.writeUint32(sz);
+        };
+
         // Transparency mask (ID = -1)
         writer.writeInt16(-1);
-        writer.writeUint32(channelData[0].totalSize);
+        writeChanLen(channelData[0].totalSize);
 
         // L channel (ID = 0)
         writer.writeInt16(0);
-        writer.writeUint32(channelData[1].totalSize);
+        writeChanLen(channelData[1].totalSize);
 
         // a channel (ID = 1)
         writer.writeInt16(1);
-        writer.writeUint32(channelData[2].totalSize);
+        writeChanLen(channelData[2].totalSize);
 
         // b channel (ID = 2)
         writer.writeInt16(2);
-        writer.writeUint32(channelData[3].totalSize);
+        writeChanLen(channelData[3].totalSize);
 
         // User mask (ID = -2) - only for fill layers
         if (!isPixelLayer) {
             writer.writeInt16(-2);
-            writer.writeUint32(channelData[4].totalSize);
+            writeChanLen(channelData[4].totalSize);
         }
 
         // Blend mode signature
@@ -1069,17 +1435,23 @@ class PSDWriter {
      */
     _writePrecomputedChannel(writer, channelInfo) {
         if (channelInfo.empty) {
-            // Empty channel (just compression header)
             writer.writeUint16(0);
+        } else if (channelInfo.zipCompression) {
+            writer.writeUint16(channelInfo.zipCompression); // 2 = ZIP, 3 = ZIP + prediction
+            writer.writeBytes(channelInfo.compressedData);
         } else if (channelInfo.rowByteCounts) {
-            // RLE compressed
             writer.writeUint16(1);  // RLE compression
-            for (let y = 0; y < this.height; y++) {
-                writer.writeUint16(channelInfo.rowByteCounts[y]);
+            if (this._activeIsPsb) {
+                for (let y = 0; y < this.height; y++) {
+                    writer.writeUint32(channelInfo.rowByteCounts[y]);
+                }
+            } else {
+                for (let y = 0; y < this.height; y++) {
+                    writer.writeUint16(channelInfo.rowByteCounts[y]);
+                }
             }
             writer.writeBytes(channelInfo.compressedData);
         } else {
-            // Raw uncompressed
             writer.writeUint16(0);
             writer.writeBytes(channelInfo.raw);
         }
@@ -1098,210 +1470,244 @@ class PSDWriter {
     }
 
     /**
-     * Section 5: Image Data (composite/merged preview)
-     *
-     * This is what macOS Finder/QuickLook uses to render previews.
-     * Must contain actual flattened image data, not neutral values.
-     *
-     * IMPORTANT: The number of channels written here must match the
-     * channel count declared in the header (Section 1).
+     * Section 5: Image Data (composite/merged preview) — in-memory BinaryWriter path
      */
-    _writeImageData(writer) {
+    _writeImageData(writer, sec5RleInfo) {
+        if (sec5RleInfo) {
+            writer.writeUint16(1); // PackBits RLE
+            const isPsb = this._activeIsPsb;
+            for (const ch of sec5RleInfo.channelRows) {
+                for (let y = 0; y < this.height; y++) {
+                    if (isPsb) writer.writeUint32(ch.counts[y]);
+                    else writer.writeUint16(ch.counts[y]);
+                }
+            }
+            for (const ch of sec5RleInfo.channelRows) {
+                if (ch.sharedRow) {
+                    for (let y = 0; y < this.height; y++) {
+                        writer.writeBytes(ch.sharedRow);
+                    }
+                } else {
+                    for (let y = 0; y < this.height; y++) {
+                        writer.writeBytes(ch.rows[y]);
+                    }
+                }
+            }
+            return;
+        }
+
+        // Uncompressed (type 0)
         const pixelCount = this.width * this.height;
-
-        // Extra alpha channels must match what the header declares.
-        // Photoshop requires header channel count == Section 5 channel count.
         const extraAlphaCount = this.layers.length > 0 ? Math.min(this.layers.length, 4) : 0;
-
-        // Find the pixel source: explicit composite (preferred) or first pixel layer
         const pixelLayer = this.compositePixels ? null : this.layers.find(layer => layer.type === 'pixel');
         const pixelSource = this.compositePixels || (pixelLayer ? pixelLayer.pixels : null);
-
-        // Check if composite is native 16-bit (6 bytes/pixel instead of 3)
         const compositeIs16bit = this.compositePixels && this.compositePixels16bit;
 
-        const useRLE = this.compression === 'rle';
+        writer.writeUint16(0);
 
-        if (useRLE) {
-            // RLE compression (type 1)
-            writer.writeUint16(1);
-
-            // Build channel data arrays
-            const channels = [];
-            const bytesPerPixel = this.bitsPerChannel === 16 ? 2 : 1;
-
-            if (this.bitsPerChannel === 16) {
-                if (pixelSource) {
-                    // L channel
-                    const L_channel = Buffer.alloc(pixelCount * 2);
-                    // a channel
-                    const a_channel = Buffer.alloc(pixelCount * 2);
-                    // b channel
-                    const b_channel = Buffer.alloc(pixelCount * 2);
-
-                    if ((pixelLayer && pixelLayer.pixels16bit) || compositeIs16bit) {
-                        // Native 16-bit: copy directly (6 bytes per pixel)
+        if (this.bitsPerChannel === 16) {
+            if (pixelSource) {
+                if ((pixelLayer && pixelLayer.pixels16bit) || compositeIs16bit) {
+                    for (let ch = 0; ch < 3; ch++) {
+                        const channelBuf = Buffer.allocUnsafe(pixelCount * 2);
+                        const srcOff = ch * 2;
                         for (let i = 0; i < pixelCount; i++) {
-                            L_channel[i * 2] = pixelSource[i * 6];
-                            L_channel[i * 2 + 1] = pixelSource[i * 6 + 1];
-                            a_channel[i * 2] = pixelSource[i * 6 + 2];
-                            a_channel[i * 2 + 1] = pixelSource[i * 6 + 3];
-                            b_channel[i * 2] = pixelSource[i * 6 + 4];
-                            b_channel[i * 2 + 1] = pixelSource[i * 6 + 5];
+                            channelBuf[i * 2] = pixelSource[i * 6 + srcOff];
+                            channelBuf[i * 2 + 1] = pixelSource[i * 6 + srcOff + 1];
                         }
-                    } else {
-                        // 8-bit encoding: scale to 16-bit
-                        for (let i = 0; i < pixelCount; i++) {
-                            L_channel.writeUInt16BE(pixelSource[i * 3] * 257, i * 2);
-                            a_channel.writeUInt16BE(pixelSource[i * 3 + 1] * 257, i * 2);
-                            b_channel.writeUInt16BE(pixelSource[i * 3 + 2] * 257, i * 2);
-                        }
-                    }
-
-                    channels.push(L_channel);
-                    channels.push(a_channel);
-                    channels.push(b_channel);
-                } else {
-                    // Neutral white
-                    const L_channel = Buffer.alloc(pixelCount * 2);
-                    const ab_channel = Buffer.alloc(pixelCount * 2);
-                    for (let i = 0; i < pixelCount; i++) {
-                        L_channel.writeUInt16BE(65535, i * 2);
-                        ab_channel.writeUInt16BE(32768, i * 2);
-                    }
-                    channels.push(L_channel);
-                    channels.push(ab_channel);  // a
-                    channels.push(Buffer.from(ab_channel));  // b (copy)
-                }
-
-                // Add extra alpha channels for layer masks (16-bit)
-                for (let a = 0; a < extraAlphaCount; a++) {
-                    const alpha_channel = Buffer.alloc(pixelCount * 2);
-                    for (let i = 0; i < pixelCount; i++) {
-                        alpha_channel.writeUInt16BE(65535, i * 2);  // Fully opaque
-                    }
-                    channels.push(alpha_channel);
-                }
-            } else {
-                // 8-bit mode
-                if (pixelSource) {
-                    const L_channel = Buffer.alloc(pixelCount);
-                    const a_channel = Buffer.alloc(pixelCount);
-                    const b_channel = Buffer.alloc(pixelCount);
-                    for (let i = 0; i < pixelCount; i++) {
-                        L_channel[i] = pixelSource[i * 3];
-                        a_channel[i] = pixelSource[i * 3 + 1];
-                        b_channel[i] = pixelSource[i * 3 + 2];
-                    }
-                    channels.push(L_channel, a_channel, b_channel);
-                } else {
-                    const neutral = Buffer.alloc(pixelCount, 128);
-                    channels.push(Buffer.from(neutral), Buffer.from(neutral), Buffer.from(neutral));
-                }
-
-                // Add extra alpha channels for layer masks (8-bit)
-                for (let a = 0; a < extraAlphaCount; a++) {
-                    const alpha_channel = Buffer.alloc(pixelCount, 255);  // Fully opaque
-                    channels.push(alpha_channel);
-                }
-            }
-
-            // Compress each channel and collect row byte counts
-            const allRowByteCounts = [];
-            const allCompressedData = [];
-
-            for (const channelData of channels) {
-                const { rowByteCounts, compressedData } = this._compressChannelRLE(channelData, bytesPerPixel);
-                allRowByteCounts.push(rowByteCounts);
-                allCompressedData.push(compressedData);
-            }
-
-            // Write all row byte counts first (for all channels)
-            for (const rowByteCounts of allRowByteCounts) {
-                for (let y = 0; y < this.height; y++) {
-                    writer.writeUint16(rowByteCounts[y]);
-                }
-            }
-
-            // Write all compressed data
-            for (const compressedData of allCompressedData) {
-                writer.writeBytes(compressedData);
-            }
-        } else {
-            // Uncompressed (type 0) — write channels as bulk buffers
-            writer.writeUint16(0);
-
-            if (this.bitsPerChannel === 16) {
-                if (pixelSource) {
-                    if ((pixelLayer && pixelLayer.pixels16bit) || compositeIs16bit) {
-                        // Native 16-bit: deinterleave channels into bulk buffers
-                        for (let ch = 0; ch < 3; ch++) {
-                            const channelBuf = Buffer.allocUnsafe(pixelCount * 2);
-                            const srcOff = ch * 2;
-                            for (let i = 0; i < pixelCount; i++) {
-                                channelBuf[i * 2] = pixelSource[i * 6 + srcOff];
-                                channelBuf[i * 2 + 1] = pixelSource[i * 6 + srcOff + 1];
-                            }
-                            writer.writeBytes(channelBuf);
-                        }
-                    } else {
-                        // 8-bit encoding: scale to 16-bit, one channel buffer at a time
-                        for (let ch = 0; ch < 3; ch++) {
-                            const channelBuf = Buffer.allocUnsafe(pixelCount * 2);
-                            for (let i = 0; i < pixelCount; i++) {
-                                channelBuf.writeUInt16BE(pixelSource[i * 3 + ch] * 257, i * 2);
-                            }
-                            writer.writeBytes(channelBuf);
-                        }
+                        writer.writeBytes(channelBuf);
                     }
                 } else {
-                    // Neutral white: L=65535, a=32768, b=32768
-                    const neutralValues = [65535, 32768, 32768];
                     for (let ch = 0; ch < 3; ch++) {
                         const channelBuf = Buffer.allocUnsafe(pixelCount * 2);
                         for (let i = 0; i < pixelCount; i++) {
-                            channelBuf.writeUInt16BE(neutralValues[ch], i * 2);
+                            channelBuf.writeUInt16BE(pixelSource[i * 3 + ch] * 257, i * 2);
                         }
                         writer.writeBytes(channelBuf);
-                    }
-                }
-
-                // Extra alpha channels for layer masks (16-bit, fully opaque)
-                if (extraAlphaCount > 0) {
-                    const alphaBuf = Buffer.allocUnsafe(pixelCount * 2);
-                    for (let i = 0; i < pixelCount; i++) {
-                        alphaBuf.writeUInt16BE(65535, i * 2);
-                    }
-                    for (let a = 0; a < extraAlphaCount; a++) {
-                        writer.writeBytes(alphaBuf); // Reuse same buffer for all alpha channels
                     }
                 }
             } else {
-                if (pixelSource) {
-                    // 8-bit: deinterleave Lab channels into bulk buffers
-                    for (let ch = 0; ch < 3; ch++) {
-                        const channelBuf = Buffer.allocUnsafe(pixelCount);
-                        for (let i = 0; i < pixelCount; i++) {
-                            channelBuf[i] = pixelSource[i * 3 + ch];
-                        }
-                        writer.writeBytes(channelBuf);
+                const neutralValues = [65535, 32768, 32768];
+                for (let ch = 0; ch < 3; ch++) {
+                    const channelBuf = Buffer.allocUnsafe(pixelCount * 2);
+                    for (let i = 0; i < pixelCount; i++) {
+                        channelBuf.writeUInt16BE(neutralValues[ch], i * 2);
                     }
-                } else {
-                    const neutralBuf = Buffer.alloc(pixelCount, 128);
-                    for (let ch = 0; ch < 3; ch++) {
-                        writer.writeBytes(neutralBuf);
-                    }
+                    writer.writeBytes(channelBuf);
                 }
+            }
 
-                // Extra alpha channels for layer masks (8-bit, fully opaque)
-                if (extraAlphaCount > 0) {
-                    const alphaBuf = Buffer.alloc(pixelCount, 255);
-                    for (let a = 0; a < extraAlphaCount; a++) {
-                        writer.writeBytes(alphaBuf);
+            if (extraAlphaCount > 0) {
+                const alphaBuf = Buffer.allocUnsafe(pixelCount * 2);
+                alphaBuf.fill(0xFF);
+                for (let a = 0; a < extraAlphaCount; a++) {
+                    writer.writeBytes(alphaBuf);
+                }
+            }
+        } else {
+            if (pixelSource) {
+                for (let ch = 0; ch < 3; ch++) {
+                    const channelBuf = Buffer.allocUnsafe(pixelCount);
+                    for (let i = 0; i < pixelCount; i++) {
+                        channelBuf[i] = pixelSource[i * 3 + ch];
                     }
+                    writer.writeBytes(channelBuf);
+                }
+            } else {
+                const neutralBuf = Buffer.alloc(pixelCount, 128);
+                for (let ch = 0; ch < 3; ch++) {
+                    writer.writeBytes(neutralBuf);
+                }
+            }
+
+            if (extraAlphaCount > 0) {
+                const alphaBuf = Buffer.alloc(pixelCount, 255);
+                for (let a = 0; a < extraAlphaCount; a++) {
+                    writer.writeBytes(alphaBuf);
                 }
             }
         }
+    }
+
+    /**
+     * Stream Section 5 directly to an open file descriptor in bounded batches.
+     */
+    _streamImageDataToFd(fd, sec5RleInfo) {
+        const MAX_WRITE_CHUNK = 64 * 1024 * 1024;
+        let written = 0;
+        const writeBuf = (b) => {
+            let off = 0;
+            while (off < b.length) {
+                const chunkLen = Math.min(MAX_WRITE_CHUNK, b.length - off);
+                const n = fs.writeSync(fd, b, off, chunkLen);
+                if (n <= 0) {
+                    throw new Error('Short/zero write to PSD file descriptor');
+                }
+                off += n;
+                written += n;
+            }
+        };
+
+        if (sec5RleInfo) {
+            const compHdr = Buffer.allocUnsafe(2);
+            compHdr.writeUInt16BE(1, 0);
+            writeBuf(compHdr);
+
+            const isPsb = this._activeIsPsb;
+            const countBytesPerChannel = this.height * (isPsb ? 4 : 2);
+            for (const ch of sec5RleInfo.channelRows) {
+                const countBuf = Buffer.allocUnsafe(countBytesPerChannel);
+                if (isPsb) {
+                    for (let y = 0; y < this.height; y++) countBuf.writeUInt32BE(ch.counts[y], y * 4);
+                } else {
+                    for (let y = 0; y < this.height; y++) countBuf.writeUInt16BE(ch.counts[y], y * 2);
+                }
+                writeBuf(countBuf);
+            }
+
+            for (const ch of sec5RleInfo.channelRows) {
+                if (ch.sharedRow) {
+                    const batchRows = Math.max(1, Math.min(this.height, Math.floor((1024 * 1024) / Math.max(ch.sharedRow.length, 1))));
+                    const batchBuf = Buffer.allocUnsafe(ch.sharedRow.length * batchRows);
+                    for (let r = 0; r < batchRows; r++) ch.sharedRow.copy(batchBuf, r * ch.sharedRow.length);
+                    let y = 0;
+                    while (y + batchRows <= this.height) {
+                        writeBuf(batchBuf);
+                        y += batchRows;
+                    }
+                    while (y < this.height) {
+                        writeBuf(ch.sharedRow);
+                        y++;
+                    }
+                } else {
+                    let pending = [];
+                    let pendingLen = 0;
+                    for (let y = 0; y < this.height; y++) {
+                        pending.push(ch.rows[y]);
+                        pendingLen += ch.rows[y].length;
+                        if (pendingLen >= 1024 * 1024) {
+                            writeBuf(Buffer.concat(pending, pendingLen));
+                            pending = [];
+                            pendingLen = 0;
+                        }
+                    }
+                    if (pendingLen > 0) writeBuf(Buffer.concat(pending, pendingLen));
+                }
+            }
+            return written;
+        }
+
+        // Uncompressed Section 5 streamed in bounded row batches
+        const compHdr = Buffer.allocUnsafe(2);
+        compHdr.writeUInt16BE(0, 0);
+        writeBuf(compHdr);
+
+        const width = this.width;
+        const height = this.height;
+        const extraAlphaCount = this.layers.length > 0 ? Math.min(this.layers.length, 4) : 0;
+        const pixelLayer = this.compositePixels ? null : this.layers.find(l => l.type === 'pixel');
+        const pixelSource = this.compositePixels || (pixelLayer ? pixelLayer.pixels : null);
+        const compositeIs16bit = (pixelLayer && pixelLayer.pixels16bit) || (this.compositePixels && this.compositePixels16bit);
+        const bytesPerSample = this.bitsPerChannel === 16 ? 2 : 1;
+        const rowStride = width * bytesPerSample;
+        const batchRows = Math.max(1, Math.min(256, Math.floor((8 * 1024 * 1024) / Math.max(rowStride, 1))));
+        const batchBuf = Buffer.allocUnsafe(batchRows * rowStride);
+
+        for (let ch = 0; ch < 3; ch++) {
+            for (let y0 = 0; y0 < height; y0 += batchRows) {
+                const rows = Math.min(batchRows, height - y0);
+                const slice = rows === batchRows ? batchBuf : batchBuf.subarray(0, rows * rowStride);
+                if (this.bitsPerChannel === 16) {
+                    const neutralVal = ch === 0 ? 65535 : 32768;
+                    for (let r = 0; r < rows; r++) {
+                        const y = y0 + r;
+                        const dstRow = r * rowStride;
+                        if (pixelSource) {
+                            if (compositeIs16bit) {
+                                const srcRow = y * width * 6 + ch * 2;
+                                for (let x = 0; x < width; x++) {
+                                    slice[dstRow + x * 2] = pixelSource[srcRow + x * 6];
+                                    slice[dstRow + x * 2 + 1] = pixelSource[srcRow + x * 6 + 1];
+                                }
+                            } else {
+                                const srcRow = y * width * 3 + ch;
+                                for (let x = 0; x < width; x++) {
+                                    const v = pixelSource[srcRow + x * 3];
+                                    slice[dstRow + x * 2] = v;
+                                    slice[dstRow + x * 2 + 1] = v;
+                                }
+                            }
+                        } else {
+                            for (let x = 0; x < width; x++) slice.writeUInt16BE(neutralVal, dstRow + x * 2);
+                        }
+                    }
+                } else {
+                    for (let r = 0; r < rows; r++) {
+                        const y = y0 + r;
+                        const dstRow = r * rowStride;
+                        if (pixelSource) {
+                            const srcRow = y * width * 3 + ch;
+                            for (let x = 0; x < width; x++) slice[dstRow + x] = pixelSource[srcRow + x * 3];
+                        } else {
+                            slice.fill(128, dstRow, dstRow + width);
+                        }
+                    }
+                }
+                writeBuf(slice);
+            }
+        }
+
+        if (extraAlphaCount > 0) {
+            batchBuf.fill(0xFF);
+            for (let a = 0; a < extraAlphaCount; a++) {
+                for (let y0 = 0; y0 < height; y0 += batchRows) {
+                    const rows = Math.min(batchRows, height - y0);
+                    writeBuf(rows === batchRows ? batchBuf : batchBuf.subarray(0, rows * rowStride));
+                }
+            }
+        }
+
+        return written;
     }
 }
 
