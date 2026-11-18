@@ -22,8 +22,9 @@ class ScoringManager extends EventEmitter {
         // Generation counter for background scoring cancellation
         this._scoringGeneration = 0;
 
-        // Single source of truth: ΔE per archetype
+        // Single source of truth: ΔE and Info Retained per archetype
         this._archetypeDeltaE = new Map();
+        this._archetypeInfo = new Map();
 
         // Tier-1 eager set and full score array
         this._eagerSet = null;
@@ -45,6 +46,7 @@ class ScoringManager extends EventEmitter {
         this._chameleonConfig = chameleonConfig || null;
         this._salamanderConfig = salamanderConfig || null;
         this._archetypeDeltaE.clear();
+        this._archetypeInfo.clear();
         this._eagerSet = null;
         this._allScores = null;
     }
@@ -56,6 +58,7 @@ class ScoringManager extends EventEmitter {
         this._salamanderConfig = null;
         this._scoringGeneration = 0;
         this._archetypeDeltaE.clear();
+        this._archetypeInfo.clear();
         this._eagerSet = null;
         this._allScores = null;
     }
@@ -79,6 +82,14 @@ class ScoringManager extends EventEmitter {
 
     setArchetypeDeltaE(archetypeId, value) {
         this._archetypeDeltaE.set(archetypeId, value);
+    }
+
+    getArchetypeInfo(archetypeId) {
+        return this._archetypeInfo.get(archetypeId);
+    }
+
+    setArchetypeInfo(archetypeId, infoObj) {
+        if (infoObj != null) this._archetypeInfo.set(archetypeId, infoObj);
     }
 
     // ─── DNA Scoring ─────────────────────────────────────────
@@ -236,14 +247,31 @@ class ScoringManager extends EventEmitter {
                 match.meanDeltaE = deltaE;
                 match.edgeSurvival = edgeSurvival;
                 match.targetColors = colors;
+                match.infoRetained = quality.infoRetained;
+                match.vocabR2 = quality.vocabR2;
+                match.keptSectors = quality.keptSectors;
+                match.sourceSectors = quality.sourceSectors;
                 match.sortScore = this.computeSortScore(deltaE, colors, edgeSurvival);
                 this._archetypeDeltaE.set(match.id, deltaE);
+                if (quality.infoRetained != null) {
+                    this._archetypeInfo.set(match.id, {
+                        infoRetained: quality.infoRetained,
+                        vocabR2: quality.vocabR2,
+                        keptSectors: quality.keptSectors,
+                        sourceSectors: quality.sourceSectors,
+                        edgeSurvival: edgeSurvival != null ? parseFloat((edgeSurvival * 100).toFixed(1)) : null
+                    });
+                }
                 computed++;
 
                 this.emit('archetypeScored', {
                     id: match.id,
                     meanDeltaE: deltaE,
                     edgeSurvival,
+                    infoRetained: quality.infoRetained,
+                    vocabR2: quality.vocabR2,
+                    keptSectors: quality.keptSectors,
+                    sourceSectors: quality.sourceSectors,
                     targetColors: colors,
                     sortScore: match.sortScore,
                     rgbPalette: quality.rgbPalette || null,

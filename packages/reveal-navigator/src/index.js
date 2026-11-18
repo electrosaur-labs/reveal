@@ -408,9 +408,18 @@ function initPlugin() {
             }, 250);
         });
 
-        // When the user clicks a card, update the stats panel ΔE from stored values
+        // When the user clicks a card, update the stats panel ΔE & Info from stored values
         sessionState.on('archetypeChanged', () => {
             _setStatRated(document.getElementById('stat-delta'), 'deltaE', sessionState.getArchetypeDeltaE(), '\u0394E ');
+            const infoObj = sessionState.getArchetypeInfo && sessionState.getArchetypeInfo();
+            if (infoObj && infoObj.infoRetained != null) {
+                const infoEl = document.getElementById('stat-info');
+                _setStatRated(infoEl, 'info', infoObj.infoRetained, 'Info ', '%');
+                if (infoEl) {
+                    const secPart = infoObj.sourceSectors > 0 ? ` \u00b7 Hues ${infoObj.keptSectors}/${infoObj.sourceSectors}` : '';
+                    infoEl.title = `Vocab ${infoObj.vocabR2 != null ? infoObj.vocabR2.toFixed(1) : '?'}%${secPart} \u00b7 Edge ${infoObj.edgeSurvival != null ? (infoObj.edgeSurvival <= 1 ? (infoObj.edgeSurvival * 100).toFixed(1) : infoObj.edgeSurvival.toFixed(1)) : '?'}% (Reveal-vs-Reveal partition info)`;
+                }
+            }
         });
 
         // Pulse 1: dnaReady fires ~50ms after ingest — update DNA stats immediately
@@ -445,10 +454,17 @@ function initPlugin() {
             if (overlay) overlay.classList.remove('visible');
 
             const colorsEl = document.getElementById('stat-colors');
+            const infoEl = document.getElementById('stat-info');
             const deltaEl = document.getElementById('stat-delta');
             if (colorsEl && data.palette) {
                 const count = data.activeColorCount != null ? data.activeColorCount : data.palette.length;
                 colorsEl.textContent = `${count} colors`;
+            }
+            if (infoEl && data.infoRetained && data.infoRetained.infoRetained != null) {
+                const ir = data.infoRetained;
+                _setStatRated(infoEl, 'info', ir.infoRetained, 'Info ', '%');
+                const secPart = ir.sourceSectors > 0 ? ` \u00b7 Hues ${ir.keptSectors}/${ir.sourceSectors}` : '';
+                infoEl.title = `Vocab ${ir.vocabR2.toFixed(1)}%${secPart} \u00b7 Edge ${ir.edgeSurvival.toFixed(1)}% (Reveal-vs-Reveal partition info)`;
             }
             _setStatRated(deltaEl, 'deltaE', sessionState.getArchetypeDeltaE(), '\u0394E ');
 
@@ -961,6 +977,7 @@ function updateDocumentHeader(info) {
 
 const HEADER_STAT_IDS = [
     'stat-archetype-name', 'stat-sep-colors', 'stat-colors',
+    'stat-sep-info', 'stat-info',
     'stat-sep-delta', 'stat-delta',
     'stat-sep-fidelity', 'dna-fidelity-text',
     'stat-sep-score', 'stat-score'
@@ -975,6 +992,11 @@ function _rateColor(value, metric) {
             if (value < 5)   return '#5cd65c';
             if (value < 8)   return '#8bd68b';
             if (value < 12)  return '#e0c97f';
+            return '#e07f7f';
+        case 'info':    // Partition Info Retained %: higher = better
+            if (value >= 80) return '#5cd65c';
+            if (value >= 70) return '#8bd68b';
+            if (value >= 55) return '#e0c97f';
             return '#e07f7f';
         case 'deltaE':  // mean ΔE: lower = better
             if (value < 6)   return '#5cd65c';

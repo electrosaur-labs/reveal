@@ -185,7 +185,7 @@ class ProductionWorker {
             const meshCount = prodConfig.meshSize || null;
             const threadDiaUm = prodConfig.threadDiaUm || 0;
             const dpi = prodConfig.resolution;
-            const ruleOfN = prodConfig.ruleOfN || 7.0;
+            const ruleOfN = prodConfig.ruleOfN != null ? prodConfig.ruleOfN : 1.75;
             logger.log(`[ProductionWorker] Separating: ${metric}, dither=${ditherType}, mesh=${meshCount ? `${meshCount}-${threadDiaUm}` : 'none'} @ ${dpi} dpi (ruleOfN=${ruleOfN})`);
             const colorIndices = await SeparationEngine.mapPixelsToPaletteAsync(
                 labPixels, separationPalette, null, actualWidth, actualHeight,
@@ -244,7 +244,7 @@ class ProductionWorker {
                 trapSize: trapPx,
                 meshSize: prodConfig.meshSize,
                 threadDiaUm,
-                ruleOfN: prodConfig.ruleOfN || 7.0,
+                ruleOfN: prodConfig.ruleOfN != null ? prodConfig.ruleOfN : 1.75,
                 imageDpi: dpi,
                 targetColors: prodConfig.targetColors || 0,
                 activeArchetypeId: prodConfig.activeArchetypeId,
@@ -430,7 +430,7 @@ class ProductionWorker {
                 masks, colorIndices, width, height,
                 knobs.speckleRescue, 0,
                 knobs.meshSize || 0, knobs.imageDpi || 0,
-                knobs.ruleOfN || 7.0, knobs.threadDiaUm || 0
+                knobs.ruleOfN != null ? knobs.ruleOfN : 1.75, knobs.threadDiaUm || 0
             );
         }
 
@@ -439,7 +439,7 @@ class ProductionWorker {
                 meshTPI: knobs.meshSize,
                 threadDiaUm: knobs.threadDiaUm || 0,
                 imageDpi: knobs.imageDpi || 0,
-                ruleOfN: knobs.ruleOfN || 7.0
+                ruleOfN: knobs.ruleOfN != null ? knobs.ruleOfN : 1.75
             });
         }
 
@@ -500,7 +500,7 @@ class ProductionWorker {
         const {
             minVolume, speckleRescue, shadowClamp, trapSize,
             meshSize, threadDiaUm = 0, imageDpi, activeArchetypeId,
-            ruleOfN = 7.0, targetColors = 0
+            ruleOfN = 1.75, targetColors = 0
         } = knobs;
         const layers = [];
         const pixelCount = width * height;

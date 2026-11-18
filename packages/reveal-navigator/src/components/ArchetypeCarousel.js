@@ -100,8 +100,8 @@ class ArchetypeCarousel {
                 } else {
                     // New chip: default direction per axis
                     this._activeSort = axis;
-                    // DNA: higher is better (descending), others: lower is better (ascending)
-                    this._sortAscending = axis !== 'dna';
+                    // DNA & Info: higher is better (descending), others: lower is better (ascending)
+                    this._sortAscending = axis !== 'dna' && axis !== 'info';
                 }
                 this._applySortChipState();
                 this._sortCards();
@@ -158,6 +158,9 @@ class ArchetypeCarousel {
             } else if (axis === 'dna') {
                 aVal = parseFloat(a.dataset.dnaScore) || 0;
                 bVal = parseFloat(b.dataset.dnaScore) || 0;
+            } else if (axis === 'info') {
+                aVal = parseFloat(a.dataset.infoRetained) || 0;
+                bVal = parseFloat(b.dataset.infoRetained) || 0;
             } else if (axis === 'screens') {
                 aVal = parseInt(a.dataset.screenCount) || 999;
                 bVal = parseInt(b.dataset.screenCount) || 999;
@@ -281,9 +284,9 @@ class ArchetypeCarousel {
         on('carouselReady', (data) => {
             this._rebuild(data.scores, data.eagerSet);
         });
-        // Update individual card ΔE + edge survival as each archetype is scored in the background.
+        // Update individual card ΔE + edge survival + info retained as each archetype is scored in the background.
         on('archetypeScored', (data) => {
-            this._updateCardDeltaE(data.id, data.meanDeltaE, data.targetColors, data.sortScore, data.edgeSurvival);
+            this._updateCardDeltaE(data.id, data.meanDeltaE, data.targetColors, data.sortScore, data.edgeSurvival, data.infoRetained, data.keptSectors, data.sourceSectors);
         });
         // All scored — sort by displayed ΔE (includes live values from clicked cards).
         on('scoringComplete', () => {
@@ -443,22 +446,30 @@ class ArchetypeCarousel {
 
         const deStr = hasDE ? match.meanDeltaE.toFixed(1) : '-';
         const edgeStr = hasEdge ? (match.edgeSurvival * 100).toFixed(0) + '%' : '-';
+        const hasInfo = match.infoRetained != null;
+        const infoStr = hasInfo ? Math.round(match.infoRetained) + '%' : '';
         const colorsStr = match.targetColors ? `${match.targetColors}c` : '';
         const dnaStr = match.score != null ? match.score.toFixed(0) + '%' : '';
         if (match.sortScore != null) card.dataset.sortScore = match.sortScore.toFixed(2);
         if (match.meanDeltaE != null) card.dataset.deltaE = match.meanDeltaE.toFixed(2);
+        if (match.infoRetained != null) card.dataset.infoRetained = match.infoRetained.toFixed(1);
         if (match.score != null) card.dataset.dnaScore = match.score.toFixed(2);
         if (match.targetColors != null) card.dataset.screenCount = match.targetColors;
         const hueIndicator = this._buildHueIndicator(archetype);
         card.dataset.hueHtml = hueIndicator;
 
         const sortStr = match.sortScore != null ? Math.round(Math.min(100, Math.max(0, 100 - match.sortScore / 9))) : '';
-        card.title = `\u0394E ${deStr} \u00b7 Edge ${edgeStr} \u00b7 ${colorsStr || '?'} colors \u00b7 DNA ${dnaStr}`;
+        const labelStr = infoStr ? `I:${infoStr}` : sortStr;
+        const secStr = (match.sourceSectors != null && match.sourceSectors > 0)
+            ? ` (${match.keptSectors}/${match.sourceSectors} hues)`
+            : '';
+        const infoTitle = hasInfo ? `Info ${match.infoRetained.toFixed(1)}%${secStr} \u00b7 ` : '';
+        card.title = `${infoTitle}\u0394E ${deStr} \u00b7 Edge ${edgeStr} \u00b7 ${colorsStr || '?'} colors \u00b7 DNA ${dnaStr}`;
         card.innerHTML =
             `<div class="card-name">${archetype.name}</div>` +
             `<div class="card-score-row">` +
                 `<div class="card-score-bar"><div class="card-score-fill" style="width:${scorePercent}%"></div></div>` +
-                `<span class="card-sort-label" title="Overall Match Score (0-100)">${sortStr}</span>` +
+                `<span class="card-sort-label" title="Partition Information Retained (Reveal-vs-Reveal)">${labelStr}</span>` +
             `</div>` +
             `<div class="card-hue">${hueIndicator}</div>`;
 
@@ -542,7 +553,7 @@ class ArchetypeCarousel {
      * Update a single card's displayed ΔE + edge survival from a background scoring event.
      * Skips the active card — its ΔE is synced to the live value by previewUpdated.
      */
-    _updateCardDeltaE(id, meanDeltaE, targetColors, sortScore, edgeSurvival) {
+    _updateCardDeltaE(id, meanDeltaE, targetColors, sortScore, edgeSurvival, infoRetained, keptSectors, sourceSectors) {
         let card = this._container.querySelector(`.carousel-card[data-id="${id}"]`);
         if (!card && this._pendingCards) {
             card = this._pendingCards.find(c => c.dataset.id === id);
@@ -557,19 +568,28 @@ class ArchetypeCarousel {
         const colorsStr = targetColors ? `${targetColors}c` : '';
         if (sortScore != null) card.dataset.sortScore = sortScore.toFixed(2);
         card.dataset.deltaE = meanDeltaE.toFixed(2);
+        if (infoRetained != null) card.dataset.infoRetained = infoRetained.toFixed(1);
         if (targetColors != null) card.dataset.screenCount = targetColors;
         const scoreFill = card.querySelector('.card-score-fill');
         const inverted = sortScore != null ? Math.min(100, Math.max(0, 100 - sortScore / 9)) : null;
         if (scoreFill && inverted != null) {
             scoreFill.style.width = inverted + '%';
         }
-        // Update sort score label on the card (inverted: bigger = better)
+        // Show Info Retained on the card label when available, else fallback to inverted sort score
         const sortLabel = card.querySelector('.card-sort-label');
-        if (sortLabel && inverted != null) {
-            sortLabel.textContent = Math.round(inverted);
+        if (sortLabel) {
+            if (infoRetained != null) {
+                sortLabel.textContent = `I:${Math.round(infoRetained)}%`;
+            } else if (inverted != null) {
+                sortLabel.textContent = Math.round(inverted);
+            }
         }
         // Update tooltip with full details
-        card.title = `\u0394E ${de} \u00b7 Edge ${edgeStr} \u00b7 ${colorsStr || '?'} colors`;
+        const secStr = (sourceSectors != null && sourceSectors > 0)
+            ? ` (${keptSectors}/${sourceSectors} hues)`
+            : '';
+        const infoPrefix = infoRetained != null ? `Info ${infoRetained.toFixed(1)}%${secStr} \u00b7 ` : '';
+        card.title = `${infoPrefix}\u0394E ${de} \u00b7 Edge ${edgeStr} \u00b7 ${colorsStr || '?'} colors`;
     }
 
     /**
@@ -603,6 +623,13 @@ class ArchetypeCarousel {
 
             if (isActive) {
                 card.classList.remove('unscored');
+
+                if (data && data.infoRetained && data.infoRetained.infoRetained != null) {
+                    const ir = data.infoRetained.infoRetained;
+                    card.dataset.infoRetained = ir.toFixed(1);
+                    const sortLabel = card.querySelector('.card-sort-label');
+                    if (sortLabel) sortLabel.textContent = `I:${Math.round(ir)}%`;
+                }
 
                 const rgbPalette = this._getActiveRgbPalette();
                 if (!rgbPalette || rgbPalette.length === 0) return;

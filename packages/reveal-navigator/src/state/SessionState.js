@@ -22,7 +22,7 @@ const MECHANICAL_KNOBS = new Set(CONFIG_CATEGORIES.MECHANICAL);
 const PRODUCTION_KNOBS = new Set(CONFIG_CATEGORIES.PRODUCTION);
 const SESSION_KNOBS = new Set([...PRODUCTION_KNOBS]);
 const MECHANICAL_KNOB_DEFAULTS = KNOB_DEFAULTS.MECHANICAL;
-const PRODUCTION_KNOB_DEFAULTS = KNOB_DEFAULTS.PRODUCTION;
+const PRODUCTION_KNOB_DEFAULTS = { ...KNOB_DEFAULTS.PRODUCTION, ruleOfN: 1.75 };
 
 // Parameters that require full re-posterization (slow path).
 const STRUCTURAL_PARAMS = new Set([...CONFIG_CATEGORIES.STRUCTURAL]);
@@ -45,7 +45,7 @@ class SessionState extends EventEmitter {
             trapSize: 2,
             meshSize: 355,
             threadDiaUm: 31,
-            ruleOfN: 7.0,
+            ruleOfN: PRODUCTION_KNOB_DEFAULTS.ruleOfN,
             blackSnap: false,
             blackSnapLMax: Reveal.BlackSnap.DEFAULT_L_MAX,
             isProcessing: false,
@@ -157,7 +157,7 @@ class SessionState extends EventEmitter {
         this.state.trapSize = 2;
         this.state.meshSize = 355;
         this.state.threadDiaUm = 31;
-        this.state.ruleOfN = 7.0;
+        this.state.ruleOfN = PRODUCTION_KNOB_DEFAULTS.ruleOfN;
         this.state.blackSnap = false;
         this.state.blackSnapLMax = Reveal.BlackSnap.DEFAULT_L_MAX;
     }
@@ -248,19 +248,41 @@ class SessionState extends EventEmitter {
         this.state.isProcessing = false;
 
         this._scoring.initialize(this.proxyEngine, this.imageDNA, this._chameleonConfig, this._salamanderConfig);
-        this._scoring.setArchetypeDeltaE('dynamic_interpolator', this.calculateCurrentAccuracy());
+
+        const chameleonQuality = await this.proxyEngine.getPaletteWithQuality(this._chameleonConfig, this.getMechanicalKnobs());
+        this._scoring.setArchetypeDeltaE('dynamic_interpolator', chameleonQuality.meanDeltaE);
+        this._scoring.setArchetypeInfo('dynamic_interpolator', chameleonQuality);
 
         const distilledConfig = Reveal.generateConfigurationDistilled(this.imageDNA);
         const distilledQuality = await this.proxyEngine.getPaletteWithQuality(distilledConfig, this.getMechanicalKnobs());
         this._scoring.setArchetypeDeltaE('distilled', distilledQuality.meanDeltaE);
+        this._scoring.setArchetypeInfo('distilled', distilledQuality);
 
         const salamanderConfig = Reveal.generateConfigurationSalamander(this.imageDNA);
         const salamanderQuality = await this.proxyEngine.getPaletteWithQuality(salamanderConfig, this.getMechanicalKnobs());
         this._scoring.setArchetypeDeltaE('salamander', salamanderQuality.meanDeltaE);
+        this._scoring.setArchetypeInfo('salamander', salamanderQuality);
 
         this._emitPreviewUpdated(knobResult);
 
         const allScores = this._scoring.getAllArchetypeScores();
+        const synthQualities = {
+            dynamic_interpolator: chameleonQuality,
+            distilled: distilledQuality,
+            salamander: salamanderQuality
+        };
+        for (const [id, q] of Object.entries(synthQualities)) {
+            const entry = allScores.find(s => s.id === id);
+            if (entry && q) {
+                entry.meanDeltaE = q.meanDeltaE;
+                entry.edgeSurvival = q.edgeSurvival;
+                entry.infoRetained = q.infoRetained;
+                entry.vocabR2 = q.vocabR2;
+                entry.keptSectors = q.keptSectors;
+                entry.sourceSectors = q.sourceSectors;
+                if (q.rgbPalette) entry.targetColors = q.rgbPalette.length;
+            }
+        }
         const eagerSet = this._scoring.selectEagerSet(allScores);
         this.emit('carouselReady', { scores: allScores, eagerSet, topMatchId: topMatch.id });
         this._scoring.scoreArchetypes(allScores, topMatch.id, this._scoring.scoringGeneration, eagerSet, this.getMechanicalKnobs());
@@ -421,7 +443,7 @@ class SessionState extends EventEmitter {
             this._snapshotArchetypeState(this.state.activeArchetypeId);
 
             // Preserve physical press screen mesh settings across archetype swaps while keeping
-            // _archetypeDefaults anchored to factory defaults (355, 31, 7.0) and leaving trapSize
+            // _archetypeDefaults anchored to factory defaults (355, 31, 1.75) and leaving trapSize
             // session-reset behavior untouched.
             const prevMesh = this.state.meshSize;
             const prevThread = this.state.threadDiaUm;
@@ -1180,7 +1202,37 @@ class SessionState extends EventEmitter {
         return Reveal.DNAFidelity.fromIndices(this.imageDNA, sep.colorIndices, sep.palette, sep.width, sep.height);
     }
 
+    calculateCurrentInfoRetained() {
+        const proxy = this.proxyEngine;
+        const sep = proxy?.separationState;
+        if (!sep?.colorIndices || !sep.palette) return null;
+        const rawBuf = proxy._rawProxyBuffer || proxy.proxyBuffer;
+        if (!rawBuf) return null;
+
+        let indices = sep.colorIndices;
+        if (this.mergeHistory && this.mergeHistory.size > 0) {
+            const remap = new Uint16Array(sep.palette.length);
+            for (let i = 0; i < remap.length; i++) remap[i] = i;
+            for (const [target, sources] of this.mergeHistory) {
+                for (const src of sources) {
+                    if (src >= 0 && src < remap.length) remap[src] = target;
+                }
+            }
+            const merged = new Uint8Array(indices.length);
+            for (let i = 0; i < indices.length; i++) {
+                const ci = indices[i];
+                merged[i] = ci < remap.length ? remap[ci] : ci;
+            }
+            indices = merged;
+        }
+
+        return Reveal.RevelationError.informationRetained16(
+            rawBuf, indices, sep.palette.length, sep.width, sep.height
+        );
+    }
+
     getArchetypeDeltaE(id) { return this._scoring.getArchetypeDeltaE(id || this.state.activeArchetypeId); }
+    getArchetypeInfo(id) { return this._scoring.getArchetypeInfo(id || this.state.activeArchetypeId); }
     getArchetypeSortScore(id) {
         const all = this._scoring.getAllArchetypeScores();
         const entry = all.find(s => s.id === (id || this.state.activeArchetypeId));
@@ -1235,7 +1287,11 @@ class SessionState extends EventEmitter {
         // preview image on its own, visibly flickering through every
         // intermediate step before landing on the final result.
         if (this._suppressPreviewEmit) return;
-        this.emit('previewUpdated', { previewBuffer: result.previewBuffer, palette: result.palette, activeColorCount: this._countActiveColors(), elapsedMs: result.elapsedMs, accuracyDeltaE: this.calculateCurrentAccuracy(), dnaFidelity: this.calculateDNAFidelity() });
+        const infoRetained = this.calculateCurrentInfoRetained();
+        if (infoRetained && this.state.activeArchetypeId) {
+            this._scoring.setArchetypeInfo(this.state.activeArchetypeId, infoRetained);
+        }
+        this.emit('previewUpdated', { previewBuffer: result.previewBuffer, palette: result.palette, activeColorCount: this._countActiveColors(), elapsedMs: result.elapsedMs, accuracyDeltaE: this.calculateCurrentAccuracy(), dnaFidelity: this.calculateDNAFidelity(), infoRetained });
     }
 
     _countActiveColors() {

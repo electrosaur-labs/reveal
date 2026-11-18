@@ -790,11 +790,11 @@ describe('reset()', () => {
 // ─── Press Mesh Persistence & Config Round-Trip ──────────
 
 describe('Press mesh persistence across swapArchetype & applySavedConfig', () => {
-    it('preserves meshSize, threadDiaUm, and ruleOfN across uncached and cached swapArchetype while resetToDefaults restores 355, 31, 7.0', async () => {
+    it('preserves meshSize, threadDiaUm, and ruleOfN across uncached and cached swapArchetype while resetToDefaults restores 355, 31, 1.75', async () => {
         const s = setupSession(ARCHETYPE_A);
         expect(s.state.meshSize).toBe(355);
         expect(s.state.threadDiaUm).toBe(31);
-        expect(s.state.ruleOfN).toBe(7.0);
+        expect(s.state.ruleOfN).toBe(1.75);
 
         // Customize press mesh on ARCHETYPE_A
         s.updateParameter('meshSize', 230);
@@ -820,11 +820,11 @@ describe('Press mesh persistence across swapArchetype & applySavedConfig', () =>
         expect(s.state.threadDiaUm).toBe(34);
         expect(s.state.ruleOfN).toBe(6.0);
 
-        // resetToDefaults() restores factory 355-31 / 7.0
+        // resetToDefaults() restores factory 355-31 / 1.75
         await s.resetToDefaults();
         expect(s.state.meshSize).toBe(355);
         expect(s.state.threadDiaUm).toBe(31);
-        expect(s.state.ruleOfN).toBe(7.0);
+        expect(s.state.ruleOfN).toBe(1.75);
         expect(s.state.isKnobsCustomized).toBe(false);
     });
 
@@ -832,12 +832,12 @@ describe('Press mesh persistence across swapArchetype & applySavedConfig', () =>
         const s = setupSession(ARCHETYPE_A);
         s.updateParameter('meshSize', 230);
         s.updateParameter('threadDiaUm', 40);
-        s.updateParameter('ruleOfN', 5.5);
+        s.updateParameter('ruleOfN', 5.25);
 
         const saved = JSON.parse(JSON.stringify(s.exportSavedConfig()));
         expect(saved.knobs.meshSize).toBe(230);
         expect(saved.knobs.threadDiaUm).toBe(40);
-        expect(saved.knobs.ruleOfN).toBe(5.5);
+        expect(saved.knobs.ruleOfN).toBe(5.25);
 
         // Mutate session to different values, then replay saved config
         s.updateParameter('meshSize', 420);
@@ -850,18 +850,18 @@ describe('Press mesh persistence across swapArchetype & applySavedConfig', () =>
         await s.applySavedConfig(saved);
         expect(s.state.meshSize).toBe(230);
         expect(s.state.threadDiaUm).toBe(40);
-        expect(s.state.ruleOfN).toBe(5.5);
+        expect(s.state.ruleOfN).toBe(5.25);
         expect(emittedConfigs[emittedConfigs.length - 1].meshSize).toBe(230);
         expect(emittedConfigs[emittedConfigs.length - 1].threadDiaUm).toBe(40);
-        expect(emittedConfigs[emittedConfigs.length - 1].ruleOfN).toBe(5.5);
+        expect(emittedConfigs[emittedConfigs.length - 1].ruleOfN).toBe(5.25);
 
-        // Legacy config with { meshSize: 230 } and no threadDiaUm / ruleOfN derives threadDiaUm = 48 and ruleOfN = 7.0
+        // Legacy config with { meshSize: 230 } and no threadDiaUm / ruleOfN derives threadDiaUm = 48 and ruleOfN = 1.75
         await s.applySavedConfig({
             archetypeId: ARCHETYPE_B,
             knobs: { meshSize: 230 }
         });
         expect(s.state.meshSize).toBe(230);
         expect(s.state.threadDiaUm).toBe(48);
-        expect(s.state.ruleOfN).toBe(7.0);
+        expect(s.state.ruleOfN).toBe(1.75);
     });
 });

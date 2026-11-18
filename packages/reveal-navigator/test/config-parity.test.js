@@ -178,7 +178,7 @@ describe('config round-trip preserves production-relevant fields', () => {
         expect(prodConfig.trapSize).toBe(2);
         expect(prodConfig.meshSize).toBe(355);
         expect(prodConfig.threadDiaUm).toBe(31);
-        expect(prodConfig.ruleOfN).toBe(7.0);
+        expect(prodConfig.ruleOfN).toBe(1.75);
     });
 });
 

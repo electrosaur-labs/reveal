@@ -534,8 +534,16 @@ class ProxyEngine {
         );
 
         // Structural fidelity: what fraction of major color boundaries survive
+        const rawSourceBuf = this._rawProxyBuffer || this.proxyBuffer;
         const edgeResult = RevelationError.edgeSurvival16(
             this.proxyBuffer, colorIndices, proxyW, proxyH
+        );
+        const rawEdgeResult = rawSourceBuf === this.proxyBuffer
+            ? edgeResult
+            : RevelationError.edgeSurvival16(rawSourceBuf, colorIndices, proxyW, proxyH);
+        const infoResult = RevelationError.informationRetained16(
+            rawSourceBuf, colorIndices, result.paletteLab.length, proxyW, proxyH,
+            { edgeSurvival: rawEdgeResult.edgeSurvival }
         );
 
         return {
@@ -544,7 +552,12 @@ class ProxyEngine {
             meanDeltaE,
             edgeSurvival: edgeResult.edgeSurvival,
             significantEdges: edgeResult.significantEdges,
-            survivedEdges: edgeResult.survivedEdges
+            survivedEdges: edgeResult.survivedEdges,
+            infoRetained: infoResult.infoRetained,
+            vocabR2: infoResult.vocabR2,
+            sectorRetention: infoResult.sectorRetention,
+            keptSectors: infoResult.keptSectors,
+            sourceSectors: infoResult.sourceSectors
         };
     }
 

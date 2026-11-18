@@ -379,4 +379,48 @@ describe('RevelationError', () => {
             expect(diff).toBeLessThan(2); // within 2 ΔE
         });
     });
+
+    describe('informationRetained16 (palette-invariant partition info)', () => {
+        function enc16(L, a, b) {
+            return [
+                Math.round((L / 100) * 32768),
+                Math.round((a / 128) * 16384 + 16384),
+                Math.round((b / 128) * 16384 + 16384)
+            ];
+        }
+
+        it('returns 100% when distinct color regions are cleanly separated and drops hue sector + info when merged into concrete', () => {
+            // 30x30 image (900 px): 435 concrete (C*=14 < 20), 435 shadow, 30 bright yellow accent (3.3%, >= 25 px)
+            const w = 30, h = 30, N = w * h;
+            const lab16 = new Uint16Array(N * 3);
+            const idx3 = new Uint8Array(N);
+            const idxMerged = new Uint8Array(N);
+
+            const concrete = enc16(72, 0, 14);
+            const shadow   = enc16(18, 1, 6);
+            const yellow   = enc16(86, -6, 86);
+
+            for (let i = 0; i < N; i++) {
+                const c = i < 435 ? concrete : i < 870 ? shadow : yellow;
+                lab16[i * 3]     = c[0];
+                lab16[i * 3 + 1] = c[1];
+                lab16[i * 3 + 2] = c[2];
+                idx3[i] = i < 435 ? 0 : i < 870 ? 1 : 2;
+                // Merge the 3.3% yellow accent into C*=14 concrete (slot 0)
+                idxMerged[i] = i < 435 ? 0 : i < 870 ? 1 : 0;
+            }
+
+            const full = RevelationError.informationRetained16(lab16, idx3, 3, w, h);
+            const lostAccent = RevelationError.informationRetained16(lab16, idxMerged, 3, w, h);
+            const collapsed = RevelationError.informationRetained16(lab16, new Uint8Array(N), 1, w, h);
+
+            expect(full.sourceSectors).toBe(1);
+            expect(full.keptSectors).toBe(1);
+            expect(full.infoRetained).toBeCloseTo(100, 1);
+            expect(lostAccent.sourceSectors).toBe(1);
+            expect(lostAccent.keptSectors).toBe(0);
+            expect(lostAccent.infoRetained).toBeLessThan(full.infoRetained - 25);
+            expect(collapsed.infoRetained).toBe(0);
+        });
+    });
 });

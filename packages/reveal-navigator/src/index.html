@@ -1958,6 +1958,8 @@
                 <span id="stat-archetype-name" class="stat-archetype-label" style="display:none;"></span>
                 <span class="stat-sep" id="stat-sep-colors" style="display:none;">&middot;</span>
                 <span class="stat-val" id="stat-colors" style="display:none;"></span>
+                <span class="stat-sep" id="stat-sep-info" style="display:none;">&middot;</span>
+                <span class="stat-highlight" id="stat-info" style="display:none;"></span>
                 <span class="stat-sep" id="stat-sep-delta" style="display:none;">&middot;</span>
                 <span class="stat-highlight" id="stat-delta" style="display:none;"></span>
                 <span class="stat-sep" id="stat-sep-fidelity" style="display:none;">&middot;</span>
@@ -2043,12 +2045,13 @@
                 <div id="carousel-sort" style="display:none;">
                     <span class="sort-label">Sort</span>
                     <span class="sort-chip active" data-sort="score">Score <span class="sort-arrow">&#x25B2;</span></span>
+                    <span class="sort-chip" data-sort="info">Info <span class="sort-arrow"></span></span>
                     <span class="sort-chip" data-sort="de">&#x0394;E <span class="sort-arrow"></span></span>
                     <span class="sort-chip" data-sort="dna">DNA <span class="sort-arrow"></span></span>
                     <span class="sort-chip" data-sort="screens">#Colors <span class="sort-arrow"></span></span>
                     <button class="knob-help-btn" id="sort-help-btn" title="Help">?</button>
                 </div>
-                <span class="knob-help" id="sort-help-text">Score: composite quality ranking (lower = better match for your image). ΔE: average perceptual color error — how far each pixel drifts from the original. DNA: how well the archetype's parameters match your image's structural fingerprint. #Colors: number of colors the archetype produces.</span>
+                <span class="knob-help" id="sort-help-text">Score: composite quality ranking (lower = better match for your image). Info: estimated source color-vocabulary + boundary information retained by the screen partition (higher = more retained; compare Reveal separations on the same image). ΔE: average perceptual color error — how far each pixel drifts from the original. DNA: how well the archetype's parameters match your image's structural fingerprint. #Colors: number of colors the archetype produces.</span>
             </div>
 
             <!-- Archetype Carousel (horizontal scroll) -->
@@ -2255,12 +2258,12 @@
 
                         <div class="knob-row" style="justify-content: flex-start !important;">
                             <span class="knob-label">Rule of N</span>
-                            <span class="knob-val" id="ruleOfN-val" style="margin-left: 4px;">7.0</span>
+                            <span class="knob-val" id="ruleOfN-val" style="margin-left: 4px;">1.75</span>
                             <button class="knob-revert" id="revert-ruleOfN" title="Revert to default" style="margin-left: auto;">&#x21BA;</button>
                             <button class="knob-help-btn" title="Help" style="margin-left: 0 !important;">?</button>
                         </div>
-                        <sp-slider id="knob-ruleOfN" min="4.0" max="10.0" step="0.5" value="7.0" variant="filled"></sp-slider>
-                        <span class="knob-help">Minimum printable dot factor N (openings per dot). Governs halftone clustering scale and despeckle floor. Default 7.0 for standard press safety, 4.0-5.5 for high-tension fine detail, 8.0-10.0 for heavy ink or rough substrates.</span>
+                        <sp-slider id="knob-ruleOfN" min="1" max="10" step="0.25" value="1.75" variant="filled"></sp-slider>
+                        <span class="knob-help">Minimum printable dot factor N (openings per dot). Governs halftone clustering scale and despeckle floor. Default 1.75 for crisp serigraphic detail with noise cleanup, 1.00-1.50 for ultra-fine detail, 4.00-7.00 for standard halftone press safety, 8.00-10.00 for heavy ink or rough substrates.</span>
 
                         <div class="knob-row" style="justify-content: flex-start !important;">
                             <span class="knob-label">Trap Width</span>

@@ -297,6 +297,237 @@ const RevelationError = {
             significantEdges,
             survivedEdges
         };
+    },
+
+    /**
+     * Estimate palette-invariant Partition Information Retained (0-100%) from
+     * 16-bit Lab source pixels + screen partition indices, weighted equally
+     * across active chromatic hue sectors.
+     *
+     * Designed ONLY to compare one Reveal separation against another on the same
+     * source image, without penalizing intentional artistic ink styling (e.g.
+     * Minkler chroma boost or Palette Surgeon swatch overrides):
+     *   1. vocabR2 (45%): Sector-equalized explained 3D CIELAB variance R² = SSB/SST
+     *      across 4×4×4 Lab cells weighted by log2(1 + n_c) and normalized so each
+     *      active source hue sector (C* >= 20, >= 0.15% area) + 1 neutral bucket
+     *      carries equal weight 1 / (S_src + 1).
+     *   2. sectorRetention (30%): Fraction of active source chromatic sectors whose
+     *      true screen conditional mean E[X | Z = k] preserves hue (within ±18° of
+     *      sector center) and >= 65% of the sector's source chroma (immune to
+     *      C* = 12-16 concrete walls masquerading as chromatic sectors).
+     *   3. edgeSurvival (25%): Fraction of significant (ΔE >= 15) spatial
+     *      boundaries separated onto distinct screens.
+     *
+     * @param {Uint16Array} labPixels    - 16-bit Lab interleaved (0-32768 engine encoding)
+     * @param {Uint8Array|Uint16Array} colorIndices - Screen index per pixel
+     * @param {number} paletteCount      - Upper bound on index count
+     * @param {number} width
+     * @param {number} height
+     * @param {Object} [options]
+     * @param {number} [options.edgeSurvival] - Precomputed edgeSurvival (0-1) to avoid rescanning
+     * @returns {{ infoRetained: number, vocabR2: number, sectorRetention: number, keptSectors: number, sourceSectors: number, edgeSurvival: number, activeScreens: number }}
+     */
+    informationRetained16(labPixels, colorIndices, paletteCount, width, height, options) {
+        const N = width * height;
+        if (N <= 0 || !labPixels || !colorIndices) {
+            return {
+                infoRetained: 0, vocabR2: 0, sectorRetention: 0,
+                keptSectors: 0, sourceSectors: 0, edgeSurvival: 0, activeScreens: 0
+            };
+        }
+
+        const K = Math.max(1, paletteCount | 0);
+        const stride = K <= 32 ? 32 : K + 1;
+        const L_SCALE = 100 / 32768;
+        const AB_SCALE = 128 / 16384;
+        const CHROMA_GATE = 20;
+        const CHROMA_GATE_SQ = CHROMA_GATE * CHROMA_GATE;
+        const MIN_SEC_PX = Math.max(25, Math.round(N * 0.0015));
+        const RAD_TO_DEG = 180 / Math.PI;
+
+        const kCnt = new Float64Array(K);
+        const kL = new Float64Array(K);
+        const kA = new Float64Array(K);
+        const kB = new Float64Array(K);
+        const secCnt = new Float64Array(12);
+        const secChromaSum = new Float64Array(12);
+
+        const cellCount = new Map();
+        const cellSector = new Map();
+        const czCount = new Map();
+
+        for (let i = 0; i < N; i++) {
+            const off = i * 3;
+            const L = labPixels[off] * L_SCALE;
+            const a = (labPixels[off + 1] - 16384) * AB_SCALE;
+            const b = (labPixels[off + 2] - 16384) * AB_SCALE;
+            const z = colorIndices[i];
+
+            if (z < K) {
+                kCnt[z]++;
+                kL[z] += L;
+                kA[z] += a;
+                kB[z] += b;
+            }
+
+            let sec = -1;
+            const cSq = a * a + b * b;
+            if (cSq >= CHROMA_GATE_SQ) {
+                const C = Math.sqrt(cSq);
+                let hue = Math.atan2(b, a) * RAD_TO_DEG;
+                if (hue < 0) hue += 360;
+                sec = hue >= 360 ? 11 : (hue / 30) | 0;
+                secCnt[sec]++;
+                secChromaSum[sec] += C;
+            }
+
+            const bL = (L * 0.25) | 0;
+            const bA = ((a + 128) * 0.25) | 0;
+            const bB = ((b + 128) * 0.25) | 0;
+            const cell = (bL << 14) | (bA << 7) | bB;
+            cellCount.set(cell, (cellCount.get(cell) || 0) + 1);
+            if (!cellSector.has(cell)) cellSector.set(cell, sec);
+
+            if (z < K) {
+                const cz = cell * stride + z;
+                czCount.set(cz, (czCount.get(cz) || 0) + 1);
+            }
+        }
+
+        const screens = [];
+        for (let k = 0; k < K; k++) {
+            if (kCnt[k] > 0) {
+                const mL = kL[k] / kCnt[k];
+                const mA = kA[k] / kCnt[k];
+                const mB = kB[k] / kCnt[k];
+                const mC = Math.sqrt(mA * mA + mB * mB);
+                let mHue = Math.atan2(mB, mA) * RAD_TO_DEG;
+                if (mHue < 0) mHue += 360;
+                screens.push({ k, mL, mA, mB, mC, mHue });
+            }
+        }
+        const activeScreens = screens.length;
+
+        // Evaluate active source hue sectors and screen conditional-mean retention
+        let sourceSectors = 0;
+        let keptSectors = 0;
+        let keptSectorsScore = 0;
+        const activeSecMask = new Uint8Array(12);
+
+        for (let s = 0; s < 12; s++) {
+            if (secCnt[s] >= MIN_SEC_PX) {
+                activeSecMask[s] = 1;
+                sourceSectors++;
+                const srcMeanC = secChromaSum[s] / secCnt[s];
+                const secCenter = s * 30 + 15;
+                let bestRatio = 0;
+                for (let j = 0; j < screens.length; j++) {
+                    const sc = screens[j];
+                    if (activeScreens <= 1 || sc.mC < CHROMA_GATE) continue;
+                    let dHue = Math.abs(sc.mHue - secCenter);
+                    if (dHue > 180) dHue = 360 - dHue;
+                    if (dHue <= 18) {
+                        const r = Math.min(1, sc.mC / (0.65 * srcMeanC));
+                        if (r > bestRatio) bestRatio = r;
+                    }
+                }
+                keptSectorsScore += bestRatio;
+                if (bestRatio >= 0.75) keptSectors++;
+            }
+        }
+        const sectorRetention = sourceSectors > 0 ? keptSectorsScore / sourceSectors : 1;
+
+        // Equalize total cell weight across active hue sectors (+ neutral bucket 12)
+        const bucketTotW = new Float64Array(13);
+        for (const [cell, nc] of cellCount.entries()) {
+            const s = cellSector.get(cell);
+            const bIdx = (s >= 0 && activeSecMask[s]) ? s : 12;
+            bucketTotW[bIdx] += Math.log2(1 + nc);
+        }
+        let activeBuckets = 0;
+        for (let b = 0; b < 13; b++) {
+            if (bucketTotW[b] > 0) activeBuckets++;
+        }
+
+        let wTot = 0, sL = 0, sA = 0, sB = 0;
+        const clW = new Float64Array(K);
+        const clL = new Float64Array(K);
+        const clA = new Float64Array(K);
+        const clB = new Float64Array(K);
+
+        for (const [cz, ncz] of czCount.entries()) {
+            const z = cz % stride;
+            const cell = (cz - z) / stride;
+            const nc = cellCount.get(cell);
+            const s = cellSector.get(cell);
+            const bIdx = (s >= 0 && activeSecMask[s]) ? s : 12;
+            const normFactor = bucketTotW[bIdx] > 0 ? 1 / (activeBuckets * bucketTotW[bIdx]) : 0;
+            const w = Math.log2(1 + nc) * (ncz / nc) * normFactor;
+
+            const L = ((cell >> 14) + 0.5) * 4;
+            const a = (((cell >> 7) & 127) + 0.5) * 4 - 128;
+            const b = ((cell & 127) + 0.5) * 4 - 128;
+
+            wTot += w;
+            sL += w * L;
+            sA += w * a;
+            sB += w * b;
+            clW[z] += w;
+            clL[z] += w * L;
+            clA[z] += w * a;
+            clB[z] += w * b;
+        }
+
+        let vocabR2 = 1;
+        if (wTot > 0) {
+            const mL = sL / wTot;
+            const mA = sA / wTot;
+            const mB = sB / wTot;
+
+            let sst = 0;
+            for (const [cell, nc] of cellCount.entries()) {
+                const s = cellSector.get(cell);
+                const bIdx = (s >= 0 && activeSecMask[s]) ? s : 12;
+                const normFactor = bucketTotW[bIdx] > 0 ? 1 / (activeBuckets * bucketTotW[bIdx]) : 0;
+                const w = Math.log2(1 + nc) * normFactor;
+                const L = ((cell >> 14) + 0.5) * 4;
+                const a = (((cell >> 7) & 127) + 0.5) * 4 - 128;
+                const b = ((cell & 127) + 0.5) * 4 - 128;
+                const dL = L - mL, da = a - mA, db = b - mB;
+                sst += w * (dL * dL + da * da + db * db);
+            }
+
+            if (sst > 1e-9) {
+                let ssb = 0;
+                for (let k = 0; k < K; k++) {
+                    if (clW[k] > 0) {
+                        const muL = clL[k] / clW[k] - mL;
+                        const muA = clA[k] / clW[k] - mA;
+                        const muB = clB[k] / clW[k] - mB;
+                        ssb += clW[k] * (muL * muL + muA * muA + muB * muB);
+                    }
+                }
+                vocabR2 = Math.max(0, Math.min(1, ssb / sst));
+            }
+        }
+
+        const edgeVal = (options && options.edgeSurvival != null)
+            ? options.edgeSurvival
+            : this.edgeSurvival16(labPixels, colorIndices, width, height, options).edgeSurvival;
+
+        const infoRetained = sourceSectors > 0
+            ? 100 * (0.45 * vocabR2 + 0.30 * sectorRetention + 0.25 * edgeVal)
+            : 100 * (0.65 * vocabR2 + 0.35 * edgeVal);
+
+        return {
+            infoRetained: parseFloat(infoRetained.toFixed(1)),
+            vocabR2: parseFloat((100 * vocabR2).toFixed(1)),
+            sectorRetention: parseFloat((100 * sectorRetention).toFixed(1)),
+            keptSectors,
+            sourceSectors,
+            edgeSurvival: parseFloat((100 * edgeVal).toFixed(1)),
+            activeScreens
+        };
     }
 };
 

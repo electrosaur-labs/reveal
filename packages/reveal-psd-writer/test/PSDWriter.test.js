@@ -57,6 +57,7 @@ function parsePsdStructure(buffer) {
 
     // Section 4: Layer and Mask Information
     const layerMaskLen = buffer.readUInt32BE(offset);
+    result.layerMaskLen = layerMaskLen;
     offset += 4;
     const layerMaskEnd = offset + layerMaskLen;
 
@@ -632,7 +633,12 @@ describe('ZIP compression, streaming writeToFile, and PSB auto-upgrade', () => {
             const writtenBytes = await zipWriter.writeToFile(tmpPath);
             const zipBuf = fs.readFileSync(tmpPath);
             expect(zipBuf.length).toBe(writtenBytes);
-            expect(zipBuf.length).toBeLessThan(rawBuf.length * 0.15);
+
+            const rawStruct = parsePsdStructure(rawBuf);
+            const zipStruct = parsePsdStructure(zipBuf);
+            expect(zipStruct.layerMaskLen).toBeLessThan(rawStruct.layerMaskLen * 0.15);
+            // QuickLook + Finder icon invariant: .psd Section 5 MUST stay uncompressed (0)
+            expect(zipStruct.section5Compression).toBe(0);
 
             const parsed = new PSDReader(zipBuf).read();
             expect(parsed.header.version).toBe(1);
@@ -701,9 +707,34 @@ describe('ZIP compression, streaming writeToFile, and PSB auto-upgrade', () => {
 
         const buf = writer.write();
         const info = parsePsdStructure(buf);
-        expect(info.section5Compression).toBe(1); // RLE Section 5 aligned cleanly
+        expect(info.section5Compression).toBe(0); // Uncompressed Section 5 for macOS QuickLook aligned cleanly
         const parsed = new PSDReader(buf).read();
         expect(parsed.layerAndMaskInfo.layerInfo.length % 2).toBe(0);
         expect(parsed.layerAndMaskInfo.layerInfo.layers[0].name).toBe('Odd Zip 8bit');
+    });
+
+    it('clamps 8-bit Lab fill channels at a/b = +128 to 255 instead of wrapping modulo-256 to 0', () => {
+        const width = 4, height = 4;
+        const pixelCount = width * height;
+        const mask = new Uint8Array(pixelCount).fill(255);
+
+        const writer = new PSDWriter({ width, height, colorMode: 'lab', bitsPerChannel: 8, compression: 'none' });
+        writer.addFillLayer({ name: 'Max +128', color: { L: 100, a: 128, b: 128 }, mask });
+        writer.addFillLayer({ name: 'Min -128', color: { L: 0, a: -128, b: -128 }, mask });
+        addPreviewData(writer);
+
+        const buf = writer.write();
+        const parsed = new PSDReader(buf).read();
+        const maxLayer = parsed.layerAndMaskInfo.layerInfo.layers[0];
+        const minLayer = parsed.layerAndMaskInfo.layerInfo.layers[1];
+
+        // Channels 1, 2, 3 are L, a, b (each starts after a 2-byte compression header = 0x0000)
+        expect(maxLayer.channelData[1].data[0]).toBe(255);
+        expect(maxLayer.channelData[2].data[0]).toBe(255);
+        expect(maxLayer.channelData[3].data[0]).toBe(255);
+
+        expect(minLayer.channelData[1].data[0]).toBe(0);
+        expect(minLayer.channelData[2].data[0]).toBe(0);
+        expect(minLayer.channelData[3].data[0]).toBe(0);
     });
 });

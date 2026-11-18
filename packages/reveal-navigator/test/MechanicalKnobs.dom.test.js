@@ -146,37 +146,45 @@ describe('MechanicalKnobs DOM & Reactive State Suite', () => {
     });
 
     describe('Pillar 2.3: Dynamic Readouts', () => {
-        it('formats ruleOfN-val with dynamic pixel readout N.N (D px)', () => {
+        it('formats ruleOfN-val with dynamic pixel readout N.NN (D px) and enforces min=1, step=0.25, default=1.75', () => {
             session.state.meshSize = 355;
             session.imageResolution = 300;
 
             const ruleOfNEl = document.getElementById('knob-ruleOfN');
             const valEl = document.getElementById('ruleOfN-val');
 
-            // At 355 TPI, 300 DPI:
+            expect(ruleOfNEl.getAttribute('min')).toBe('1');
+            expect(ruleOfNEl.getAttribute('step')).toBe('0.25');
+            expect(ruleOfNEl.getAttribute('value')).toBe('1.75');
+
+            // Default N = 1.75 -> ceil(1.75 * 300 / 355) = 2 px
+            ruleOfNEl.value = '1.75';
+            ruleOfNEl.dispatchEvent(new window.Event('input'));
+            expect(valEl.textContent).toBe('1.75 (2 px)');
+
+            // Min N = 1.0 -> ceil(1.0 * 300 / 355) = 1 px
+            ruleOfNEl.value = '1';
+            ruleOfNEl.dispatchEvent(new window.Event('input'));
+            expect(valEl.textContent).toBe('1.00 (1 px)');
+
             // N = 7.0 -> ceil(7.0 * 300 / 355) = 6 px
             ruleOfNEl.value = '7.0';
             ruleOfNEl.dispatchEvent(new window.Event('input'));
-            expect(valEl.textContent).toBe('7.0 (6 px)');
-
-            // N = 4.0 -> ceil(4.0 * 300 / 355) = 4 px
-            ruleOfNEl.value = '4.0';
-            ruleOfNEl.dispatchEvent(new window.Event('input'));
-            expect(valEl.textContent).toBe('4.0 (4 px)');
+            expect(valEl.textContent).toBe('7.00 (6 px)');
 
             // N = 10.0 -> ceil(10.0 * 300 / 355) = 9 px
             ruleOfNEl.value = '10.0';
             ruleOfNEl.dispatchEvent(new window.Event('input'));
-            expect(valEl.textContent).toBe('10.0 (9 px)');
+            expect(valEl.textContent).toBe('10.00 (9 px)');
 
             // Open-area compensation: 355-34 (28% open) requires a larger dot floor than 355-31 Hi-R (32% open)
             session.updateParameter('threadDiaUm', 34);
-            expect(valEl.textContent).toBe('10.0 (10 px)');
+            expect(valEl.textContent).toBe('10.00 (10 px)');
 
             // No Mesh (0-0): 1 px pure
             session.updateParameter('meshSize', 0);
             session.updateParameter('threadDiaUm', 0);
-            expect(valEl.textContent).toBe('10.0 (1 px)');
+            expect(valEl.textContent).toBe('10.00 (1 px)');
         });
 
         it('displays auto when speckleRescue is 0 with active mesh, and explicit px when > 0', () => {
@@ -202,19 +210,19 @@ describe('MechanicalKnobs DOM & Reactive State Suite', () => {
             const ruleOfNEl = document.getElementById('knob-ruleOfN');
             const revertEl = document.getElementById('revert-ruleOfN');
 
-            // Initial: default is 7.0, revert icon should be hidden
+            // Initial: default is 1.75, revert icon should be hidden
             expect(revertEl.style.display).toBe('none');
 
-            // Change to 5.0 -> revert icon becomes visible
-            ruleOfNEl.value = '5.0';
+            // Change to 5.25 -> revert icon becomes visible
+            ruleOfNEl.value = '5.25';
             ruleOfNEl.dispatchEvent(new window.Event('input'));
-            expect(session.state.ruleOfN).toBe(5.0);
+            expect(session.state.ruleOfN).toBe(5.25);
             expect(revertEl.style.display).not.toBe('none');
 
-            // Click revert -> snaps back to 7.0 and hides icon
+            // Click revert -> snaps back to 1.75 and hides icon
             revertEl.dispatchEvent(new window.Event('click'));
-            expect(session.state.ruleOfN).toBe(7.0);
-            expect(parseFloat(ruleOfNEl.value)).toBe(7.0);
+            expect(session.state.ruleOfN).toBe(1.75);
+            expect(parseFloat(ruleOfNEl.value)).toBe(1.75);
             expect(revertEl.style.display).toBe('none');
 
             // Mesh revert resets both meshSize and threadDiaUm back to 355-31

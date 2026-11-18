@@ -395,10 +395,11 @@ class PSDWriter {
                         layer._channelData.push({ totalSize: 2 + b_channel.length, raw: b_channel });
                     }
                 } else {
+                    const clamp8 = (v) => Math.max(0, Math.min(255, Math.round(v)));
                     const transparency = Buffer.alloc(pixelCount, 255);
-                    const L_channel = Buffer.alloc(pixelCount, Math.round((layer.color.L / 100) * 255));
-                    const a_channel = Buffer.alloc(pixelCount, Math.round(layer.color.a + 128));
-                    const b_channel = Buffer.alloc(pixelCount, Math.round(layer.color.b + 128));
+                    const L_channel = Buffer.alloc(pixelCount, clamp8((layer.color.L / 100) * 255));
+                    const a_channel = Buffer.alloc(pixelCount, clamp8(layer.color.a + 128));
+                    const b_channel = Buffer.alloc(pixelCount, clamp8(layer.color.b + 128));
 
                     if (useZIP) {
                         layer._channelData.push(this._compressChannelZipSync(transparency, this.width, this.height, 1));
@@ -735,8 +736,11 @@ class PSDWriter {
     write() {
         this._validateWriteReady();
 
-        const useSec5RLE = this.compression === 'rle' || this.compression === 'zip';
-        const sec5RleInfo = useSec5RLE ? this._encodeSection5RleRows() : null;
+        // macOS ImageIO / QuickLook cannot decode RLE Section 5 in Lab PSDs (drops both
+        // Finder icon and Spacebar preview). When compression === 'zip', keep Section 4
+        // ZIP-compressed while leaving Section 5 uncompressed on .psd; only RLE-encode
+        // Section 5 if compression === 'rle' explicitly or the file promotes to .psb.
+        let sec5RleInfo = this.compression === 'rle' ? this._encodeSection5RleRows() : null;
 
         this._activeIsPsb = this.psb === true || (this.psb === 'auto' && (this.width > PSD_MAX_DIMENSION || this.height > PSD_MAX_DIMENSION));
         if (!this.flatMode) {
@@ -748,6 +752,9 @@ class PSDWriter {
             if (!this.flatMode) {
                 this._prepareLayerChannelData();
             }
+        }
+        if (this._activeIsPsb && this.compression === 'zip' && !sec5RleInfo) {
+            sec5RleInfo = this._encodeSection5RleRows();
         }
 
         const writer = new BinaryWriter();
@@ -787,8 +794,11 @@ class PSDWriter {
             }
         }
 
-        const useSec5RLE = this.compression === 'rle' || this.compression === 'zip';
-        const sec5RleInfo = useSec5RLE ? this._encodeSection5RleRows() : null;
+        // macOS ImageIO / QuickLook cannot decode RLE Section 5 in Lab PSDs (drops both
+        // Finder icon and Spacebar preview). When compression === 'zip', keep Section 4
+        // ZIP-compressed while leaving Section 5 uncompressed on .psd; only RLE-encode
+        // Section 5 if compression === 'rle' explicitly or the file promotes to .psb.
+        let sec5RleInfo = this.compression === 'rle' ? this._encodeSection5RleRows() : null;
 
         this._activeIsPsb = this.psb === true || (this.psb === 'auto' && (this.width > PSD_MAX_DIMENSION || this.height > PSD_MAX_DIMENSION));
         if (!this.flatMode) {
@@ -800,6 +810,9 @@ class PSDWriter {
             if (!this.flatMode) {
                 this._prepareLayerChannelData();
             }
+        }
+        if (this._activeIsPsb && this.compression === 'zip' && !sec5RleInfo) {
+            sec5RleInfo = this._encodeSection5RleRows();
         }
 
         const headerWriter = new BinaryWriter();

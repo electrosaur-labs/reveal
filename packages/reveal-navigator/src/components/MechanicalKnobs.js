@@ -56,7 +56,7 @@ const KNOB_DEFS = [
     { key: 'substrateTolerance', sliderId: 'knob-substrateTolerance', valId: 'substrateTolerance-val', revertId: 'revert-substrateTolerance', decimals: 1, unit: ''  },
     { key: 'ignoreTransparent',  sliderId: 'chk-ignoreTransparent',  valId: null,                     revertId: 'revert-ignoreTransparent',  decimals: 0, unit: ''  },
     { key: 'meshSize',           sliderId: 'picker-meshSize',         valId: null,                     revertId: 'revert-meshSize',          decimals: 0, unit: ''  },
-    { key: 'ruleOfN',            sliderId: 'knob-ruleOfN',            valId: 'ruleOfN-val',            revertId: 'revert-ruleOfN',           decimals: 1, unit: ''  },
+    { key: 'ruleOfN',            sliderId: 'knob-ruleOfN',            valId: 'ruleOfN-val',            revertId: 'revert-ruleOfN',           decimals: 2, unit: ''  },
 
     // Advanced: Noise
     { key: 'preprocessingIntensity', sliderId: 'picker-preprocessingIntensity', valId: null,          revertId: 'revert-preprocessingIntensity', decimals: 0, unit: '' },
@@ -383,16 +383,17 @@ class MechanicalKnobs {
             entry.el.style.opacity = '';
         }
         if (entry.def.key === 'ruleOfN') {
+            const formatted = value.toFixed(entry.def.decimals);
             const state = this._session.getState();
             const meshTPI = state.meshSize !== undefined ? state.meshSize : 355;
             if (meshTPI === 0) {
-                entry.valEl.textContent = `${value.toFixed(1)} (1 px)`;
+                entry.valEl.textContent = `${formatted} (1 px)`;
                 return;
             }
             const threadDiaUm = state.threadDiaUm || 0;
             const dpi = this._session.imageResolution || 300;
             const dotPx = Reveal.MeshPhysics.minDotPx(meshTPI, dpi, value, threadDiaUm);
-            entry.valEl.textContent = `${value.toFixed(1)} (${dotPx} px)`;
+            entry.valEl.textContent = `${formatted} (${dotPx} px)`;
             return;
         }
         entry.valEl.textContent = value.toFixed(entry.def.decimals) + entry.def.unit;

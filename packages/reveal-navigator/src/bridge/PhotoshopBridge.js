@@ -489,7 +489,7 @@ class PhotoshopBridge {
                 ? k.threadDiaUm
                 : (meshTPI > 0 ? Reveal.MeshPhysics.getDefaultThreadDiaUm(meshTPI) : 0);
             lines.push(`${I}<reveal:threadDiaUm>${threadDiaUm}</reveal:threadDiaUm>`);
-            const ruleOfN = k.ruleOfN != null ? k.ruleOfN : 7.0;
+            const ruleOfN = k.ruleOfN != null ? k.ruleOfN : 1.75;
             lines.push(`${I}<reveal:ruleOfN>${ruleOfN}</reveal:ruleOfN>`);
             const minDotPx = meshTPI > 0 ? Reveal.MeshPhysics.minDotPx(meshTPI, dpi, ruleOfN, threadDiaUm) : 0;
             lines.push(`${I}<reveal:minDotPx>${minDotPx}</reveal:minDotPx>`);
