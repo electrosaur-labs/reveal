@@ -30,8 +30,75 @@ const MechanicalKnobs = require("./components/MechanicalKnobs");
 const PaletteSurgeon = require("./components/PaletteSurgeon");
 const Loupe = require("./components/Loupe");
 const CreditsController = require("./components/CreditsController");
+const pluginManifest = require("../manifest.json");
 
 const logger = Reveal.logger;
+
+let _buildBannerLogged = false;
+
+function logBuildBanner() {
+    if (_buildBannerLogged) return;
+    _buildBannerLogged = true;
+    try {
+        const buildId = typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev';
+        const buildTime = typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 'unknown';
+        let hostLine = '';
+        try {
+            const uxpMod = require('uxp');
+            const host = uxpMod && uxpMod.host;
+            if (host && (host.name || host.version)) {
+                hostLine = `Host: ${host.name || 'UXP'} ${host.version || ''}`.trim();
+            }
+        } catch (_) {
+            /* uxp.host unavailable in headless/test environment */
+        }
+        const lines = [
+            '==========================================',
+            `${pluginManifest.name || 'Electrosaur: Reveal'} v${pluginManifest.version || '1.0.1'}`,
+            `Build ID: ${buildId}`,
+            `Build Time: ${buildTime}`,
+        ];
+        if (hostLine) lines.push(hostLine);
+        lines.push('==========================================');
+        for (const line of lines) {
+            logger.log(line);
+        }
+    } catch (_) {
+        /* never throw in test hosts */
+    }
+}
+
+function upgradeActionDivButton(el) {
+    if (!el || el._divButtonUpgraded) return el;
+    el._divButtonUpgraded = true;
+    const initDisabled = el.hasAttribute('disabled') || el.classList.contains('is-disabled');
+    Object.defineProperty(el, 'disabled', {
+        configurable: true,
+        get() {
+            return el.classList.contains('is-disabled');
+        },
+        set(v) {
+            const d = Boolean(v);
+            el.classList.toggle('is-disabled', d);
+            el.setAttribute('aria-disabled', d ? 'true' : 'false');
+            el.tabIndex = d ? -1 : 0;
+        },
+    });
+    el.disabled = initDisabled;
+    el.addEventListener('click', (e) => {
+        if (el.disabled) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+    }, true);
+    el.addEventListener('keydown', (e) => {
+        if (!el.disabled && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            el.click();
+        }
+    });
+    return el;
+}
 
 let sessionState = null;
 let preview = null;
@@ -51,9 +118,7 @@ let _blackSnapJustChecked = false;  // one-shot: warn only on the click that tur
 
 function initPlugin() {
     try {
-        logger.log('Navigator plugin loaded');
-        logger.log(`Build: ${typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev'}`);
-        logger.log(`Build time: ${typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 'unknown'}`);
+        logBuildBanner();
 
         sessionState = new SessionState();
 
@@ -692,8 +757,8 @@ function initPlugin() {
             }
         }
 
-        // Wire Finalize button
-        const btnFinalize = document.getElementById('btn-finalize');
+        // Wire Finalize button (<div role="button" tabindex="0"> for solid green Torq fill)
+        const btnFinalize = upgradeActionDivButton(document.getElementById('btn-finalize'));
         if (btnFinalize) {
             btnFinalize.addEventListener('click', () => handleFinalize());
         }
@@ -1517,6 +1582,7 @@ async function showDialog() {
 
 // ─── UXP Entrypoints ────────────────────────────────────
 
+logBuildBanner();
 entrypoints.setup({
     commands: {
         "navigator.showDialog": showDialog

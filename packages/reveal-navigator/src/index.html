@@ -562,14 +562,21 @@
         }
 
         #btn-finalize {
-            background: #1a3a2a;
-            border-color: #307050;
-            color: #60c090;
+            background-color: #1f7a4c;
+            background: #1f7a4c;
+            border: 1px solid #3cc27d;
+            color: #ffffff;
+            user-select: none;
         }
-        #btn-finalize:hover:not(:disabled) {
-            background: #204838;
-            border-color: #409060;
-            color: #fff;
+        #btn-finalize:hover:not(:disabled):not(.is-disabled) {
+            background-color: #26945c;
+            background: #26945c;
+            border: 1px solid #5cd692;
+            color: #ffffff;
+        }
+        #btn-finalize:active:not(:disabled):not(.is-disabled) {
+            background-color: #18603b;
+            background: #18603b;
         }
 
         #btn-save-config, #btn-load-config {
@@ -582,9 +589,10 @@
             border-color: #7050b0;
         }
 
-        .top-action-btn:disabled {
-            opacity: 0.3;
+        .top-action-btn:disabled, .top-action-btn.is-disabled {
+            opacity: 0.35;
             cursor: default;
+            pointer-events: none;
         }
 
 /* ─── Carousel Filter + Sort Row ─── */
@@ -2070,7 +2078,7 @@
 
                     <!-- Finalize Flight Plan -->
                     <div id="finalize-row" style="display:none;">
-                        <button id="btn-finalize" class="top-action-btn" title="Finalize separation">Separate</button>
+                        <div id="btn-finalize" role="button" tabindex="0" class="top-action-btn" title="Finalize separation">Separate</div>
                     </div>
                 </div>
 
