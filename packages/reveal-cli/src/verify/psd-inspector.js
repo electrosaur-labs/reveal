@@ -128,18 +128,65 @@ function parseXmpMetadata(buffer, start, length) {
     return null;
 }
 
+function unescapeXmlEntities(str) {
+    return String(str)
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&#39;/g, "'")
+        .replace(/&#34;/g, '"')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&#(\d+);/g, (m, dec) => {
+            const cp = parseInt(dec, 10);
+            return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+        })
+        .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => {
+            const cp = parseInt(hex, 16);
+            return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+        })
+        .replace(/&amp;/g, '&');
+}
+
 /**
  * Extract Reveal Manifest v2.1 fields from raw XMP string
  */
 function parseRevealManifest(xmpString) {
-    if (!xmpString || !xmpString.includes('reveal:')) {
+    if (!xmpString || typeof xmpString !== 'string') {
+        return null;
+    }
+
+    let prefix = 'reveal';
+    const tagRe = /<[A-Za-z_][\w:.-]*\b(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+    let tagMatch;
+    while ((tagMatch = tagRe.exec(xmpString)) !== null) {
+        const nsMatch = tagMatch[0].match(
+            /\bxmlns:([A-Za-z_][\w.-]*)=["']http:\/\/electrosaur\.org\/reveal\/[^"']*["']/i
+        );
+        if (nsMatch && nsMatch[1]) {
+            prefix = nsMatch[1];
+            break;
+        }
+    }
+    const escPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    if (!new RegExp(`${escPrefix}:`, 'i').test(xmpString)) {
         return null;
     }
 
     const getTag = (name) => {
-        const regex = new RegExp(`<reveal:${name}>([\\s\\S]*?)<\\/reveal:${name}>`, 'i');
-        const match = xmpString.match(regex);
-        return match ? match[1].trim() : null;
+        const escName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const elRegex = new RegExp(`<${escPrefix}:${escName}\\b[^>]*>([\\s\\S]*?)<\\/${escPrefix}:${escName}>`, 'i');
+        const elMatch = xmpString.match(elRegex);
+        if (elMatch && elMatch[1] !== undefined) {
+            return unescapeXmlEntities(elMatch[1].trim());
+        }
+        const attrRegex = new RegExp(`(?:^|[\\s<])${escPrefix}:${escName}=(?:"([^"]*)"|'([^']*)')`, 'i');
+        const attrMatch = xmpString.match(attrRegex);
+        if (attrMatch) {
+            const rawVal = attrMatch[1] !== undefined ? attrMatch[1] : attrMatch[2];
+            return unescapeXmlEntities(rawVal.trim());
+        }
+        return null;
     };
 
     const getNum = (name, fallback = null) => {
@@ -166,12 +213,16 @@ function parseRevealManifest(xmpString) {
 
     // Parse palette items
     const palette = [];
-    const seqMatch = xmpString.match(/<reveal:palette>[\s\S]*?<rdf:Seq>([\s\S]*?)<\/rdf:Seq>[\s\S]*?<\/reveal:palette>/i);
+    const paletteRegex = new RegExp(
+        `<${escPrefix}:palette\\b[^>]*>[\\s\\S]*?<rdf:Seq\\b[^>]*>([\\s\\S]*?)<\\/rdf:Seq>[\\s\\S]*?<\\/${escPrefix}:palette>`,
+        'i'
+    );
+    const seqMatch = xmpString.match(paletteRegex);
     if (seqMatch) {
-        const itemRegex = /<rdf:li>([^<]+)<\/rdf:li>/gi;
+        const itemRegex = /<rdf:li\b[^>]*>([^<]+)<\/rdf:li>/gi;
         let itemMatch;
         while ((itemMatch = itemRegex.exec(seqMatch[1])) !== null) {
-            const raw = itemMatch[1].trim();
+            const raw = unescapeXmlEntities(itemMatch[1].trim());
             // Format: #HEX L=XX a=YY b=ZZ (or with coverage)
             const parts = raw.split(/\s+/);
             const hex = parts[0];

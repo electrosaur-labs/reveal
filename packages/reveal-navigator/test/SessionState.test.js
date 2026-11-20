@@ -865,3 +865,130 @@ describe('Press mesh persistence across swapArchetype & applySavedConfig', () =>
         expect(s.state.ruleOfN).toBe(1.75);
     });
 });
+
+describe('PhotoshopBridge.writeStructuredXMP (XMPToolkit Resilience)', () => {
+    const psMock = require('./mocks/photoshop');
+    const PhotoshopBridge = require('../src/bridge/PhotoshopBridge');
+
+    function installXmpMock(initialXmp) {
+        let currentXmp = initialXmp;
+        psMock.action.batchPlay = vi.fn().mockImplementation(async (cmds) => {
+            const cmd = cmds[0];
+            if (cmd._obj === 'get') {
+                return [{ XMPMetadataAsUTF8: currentXmp }];
+            }
+            if (cmd._obj === 'set' && cmd.to && typeof cmd.to.XMPMetadataAsUTF8 === 'string') {
+                currentXmp = cmd.to.XMPMetadataAsUTF8;
+                return [{}];
+            }
+            return [{}];
+        });
+        return () => currentXmp;
+    }
+
+    it('injects xmlns:reveal cleanly onto a self-closing <rdf:Description rdf:about=""/> without corrupting the tag', async () => {
+        const s = setupSession(ARCHETYPE_A);
+        const manifest = s.buildManifest();
+        const getXmp = installXmpMock(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/">' +
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+            '<rdf:Description rdf:about=""/>' +
+            '</rdf:RDF></x:xmpmeta>'
+        );
+
+        const ok = await PhotoshopBridge.writeStructuredXMP(manifest);
+        expect(ok).toBe(true);
+        const out = getXmp();
+        expect(out).not.toMatch(/\/\s+xmlns:reveal=/);
+        expect(out).toContain('xmlns:reveal="http://electrosaur.org/reveal/1.0/"');
+        expect((out.match(/<rdf:Description\b/g) || []).length).toBe(1);
+        expect((out.match(/<\/rdf:Description>/g) || []).length).toBe(1);
+        expect(out).toContain('<reveal:manifestVersion>2.1</reveal:manifestVersion>');
+    });
+
+    it('re-writes idempotently over an XMPToolkit-compacted packet (attributes + <reveal:palette> element, no comments) with zero duplicates', async () => {
+        const s = setupSession(ARCHETYPE_A);
+        s.updateParameter('meshSize', 280);
+        const manifest = s.buildManifest();
+
+        const compactedAfterSave = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:reveal="http://electrosaur.org/reveal/1.0/"
+    dc:format="application/vnd.adobe.photoshop"
+    reveal:manifestVersion="2.1"
+    reveal:dpi="72"
+    reveal:meshSize="110"
+    reveal:plateCount="6"
+    reveal:archetype="old-archetype">
+   <reveal:palette>
+    <rdf:Seq>
+     <rdf:li>#112233 L=15 a=2 b=-8 100%</rdf:li>
+    </rdf:Seq>
+   </reveal:palette>
+   <reveal:rankings>
+    <rdf:Seq>
+     <rdf:li>Old Ranking: 99</rdf:li>
+    </rdf:Seq>
+   </reveal:rankings>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>`;
+
+        const getXmp = installXmpMock(compactedAfterSave);
+        const ok = await PhotoshopBridge.writeStructuredXMP(manifest);
+        expect(ok).toBe(true);
+        const out = getXmp();
+
+        // Zero leftover reveal:* attributes on <rdf:Description>, dc:format preserved
+        expect(/\breveal:[A-Za-z0-9_]+=/.test(out)).toBe(false);
+        expect(out).toContain('dc:format="application/vnd.adobe.photoshop"');
+
+        // Exactly 1 copy of each element, carrying updated values (meshSize=280, dpi=300)
+        expect((out.match(/<reveal:dpi>/g) || []).length).toBe(1);
+        expect(out).toContain('<reveal:dpi>300</reveal:dpi>');
+        expect((out.match(/<reveal:meshSize>/g) || []).length).toBe(1);
+        expect(out).toContain('<reveal:meshSize>280</reveal:meshSize>');
+        expect((out.match(/<reveal:palette>/g) || []).length).toBe(1);
+        expect(out).not.toContain('#112233');
+        expect(out).not.toContain('Old Ranking: 99');
+    });
+
+    it('injects onto root <rdf:Description> outside nested <xmpMM:History> structs and verifies xmlns URI (B1 & B2)', async () => {
+        const s = setupSession(ARCHETYPE_A);
+        const manifest = s.buildManifest();
+
+        const psHistoryXmp = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+    xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Text mentioning xmlns:reveal="fake"</rdf:li></rdf:Alt></dc:title>
+   <xmpMM:History>
+    <rdf:Seq>
+     <rdf:li>
+      <rdf:Description stEvt:action="saved">
+       <stEvt:changed>/</stEvt:changed>
+      </rdf:Description>
+     </rdf:li>
+    </rdf:Seq>
+   </xmpMM:History>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>`;
+
+        const getXmp = installXmpMock(psHistoryXmp);
+        const ok = await PhotoshopBridge.writeStructuredXMP(manifest);
+        expect(ok).toBe(true);
+        const out = getXmp();
+
+        expect(out).toContain('xmlns:reveal="http://electrosaur.org/reveal/1.0/"');
+        const histBody = out.match(/<xmpMM:History>([\s\S]*?)<\/xmpMM:History>/)[1];
+        expect(histBody).not.toContain('reveal:');
+        expect(out.indexOf('<reveal:manifestVersion>')).toBeLessThan(out.indexOf('<xmpMM:History>'));
+    });
+});

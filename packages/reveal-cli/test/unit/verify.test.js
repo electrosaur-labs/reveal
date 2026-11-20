@@ -124,6 +124,110 @@ describe('Manifest v2.1 Parser', () => {
         expect(m.palette[1].hex).toBe('#E0A030');
         expect(m.palette[1].L).toBe(70);
     });
+
+    it('parses Photoshop XMPToolkit-compacted XMP (no comments, scalar attributes on <rdf:Description>, child <reveal:palette>, and aliased prefix) identically to element form', () => {
+        const elementXml = `
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:reveal="http://electrosaur.org/reveal/1.0/">
+                        <reveal:manifestVersion>2.1</reveal:manifestVersion>
+                        <reveal:dpi>300</reveal:dpi>
+                        <reveal:meshSize>230</reveal:meshSize>
+                        <reveal:threadDiaUm>48</reveal:threadDiaUm>
+                        <reveal:ruleOfN>5.5</reveal:ruleOfN>
+                        <reveal:minDotPx>9</reveal:minDotPx>
+                        <reveal:trapSize>1.5</reveal:trapSize>
+                        <reveal:trapPx>6</reveal:trapPx>
+                        <reveal:dualScale>true</reveal:dualScale>
+                        <reveal:minVolume>1.2</reveal:minVolume>
+                        <reveal:shadowClamp>4</reveal:shadowClamp>
+                        <reveal:screenCount>3</reveal:screenCount>
+                        <reveal:plateCount>3</reveal:plateCount>
+                        <reveal:archetype>graphic-vibrant</reveal:archetype>
+                        <reveal:generator>Reveal Navigator &amp; &quot;Pro&quot; &#39;v1.0.6&#x27;</reveal:generator>
+                        <reveal:palette>
+                            <rdf:Seq>
+                                <rdf:li>#FFFFFF L=100 a=0 b=0 60%</rdf:li>
+                                <rdf:li>#E0A030 L=70 a=20 b=65 25%</rdf:li>
+                                <rdf:li>#000000 L=0 a=0 b=0 15%</rdf:li>
+                            </rdf:Seq>
+                        </reveal:palette>
+                    </rdf:Description>
+                </rdf:RDF>
+            </x:xmpmeta>
+        `;
+
+        const compactedXml = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:reveal="http://electrosaur.org/reveal/1.0/"
+    dc:format="application/vnd.adobe.photoshop"
+    reveal:manifestVersion="2.1"
+    reveal:dpi="300"
+    reveal:meshSize="230"
+    reveal:threadDiaUm="48"
+    reveal:ruleOfN="5.5"
+    reveal:minDotPx="9"
+    reveal:trapSize="1.5"
+    reveal:trapPx="6"
+    reveal:dualScale="true"
+    reveal:minVolume="1.2"
+    reveal:shadowClamp="4"
+    reveal:screenCount="3"
+    reveal:plateCount="3"
+    reveal:archetype="graphic-vibrant"
+    reveal:generator="Reveal Navigator &amp; &quot;Pro&quot; &#39;v1.0.6&#x27;">
+   <reveal:palette>
+    <rdf:Seq>
+     <rdf:li>#FFFFFF L=100 a=0 b=0 60%</rdf:li>
+     <rdf:li>#E0A030 L=70 a=20 b=65 25%</rdf:li>
+     <rdf:li>#000000 L=0 a=0 b=0 15%</rdf:li>
+    </rdf:Seq>
+   </reveal:palette>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>`;
+
+        const aliasedSingleQuoteXml = `<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=''
+    xmlns:ns1='http://electrosaur.org/reveal/1.0/'
+    ns1:manifestVersion='2.1'
+    ns1:dpi='300'
+    ns1:meshSize='230'
+    ns1:threadDiaUm='48'
+    ns1:ruleOfN='5.5'
+    ns1:minDotPx='9'
+    ns1:trapSize='1.5'
+    ns1:trapPx='6'
+    ns1:dualScale='true'
+    ns1:minVolume='1.2'
+    ns1:shadowClamp='4'
+    ns1:screenCount='3'
+    ns1:plateCount='3'
+    ns1:archetype='graphic-vibrant'
+    ns1:generator='Reveal Navigator &amp; &quot;Pro&quot; &apos;v1.0.6&apos;'>
+   <ns1:palette>
+    <rdf:Seq>
+     <rdf:li>#FFFFFF L=100 a=0 b=0 60%</rdf:li>
+     <rdf:li>#E0A030 L=70 a=20 b=65 25%</rdf:li>
+     <rdf:li>#000000 L=0 a=0 b=0 15%</rdf:li>
+    </rdf:Seq>
+   </ns1:palette>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>`;
+
+        const fromElements = parseRevealManifest(elementXml);
+        const fromCompacted = parseRevealManifest(compactedXml);
+        const fromAliased = parseRevealManifest(aliasedSingleQuoteXml);
+
+        expect(fromCompacted).toEqual(fromElements);
+        expect(fromAliased).toEqual(fromElements);
+        expect(fromCompacted.generator).toBe('Reveal Navigator & "Pro" \'v1.0.6\'');
+    });
 });
 
 describe('Trapping Physics Audit (Invariants 1.1, 1.2, 1.3)', () => {

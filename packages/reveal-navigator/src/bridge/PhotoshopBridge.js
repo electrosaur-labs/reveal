@@ -331,37 +331,93 @@ class PhotoshopBridge {
             : '';
         if (!existingXMP) throw new Error('No existing XMP packet to modify');
 
+        // Resolve any existing prefix bound on XML tags to http://electrosaur.org/reveal/... (collision-safe)
+        const boundPrefixes = new Set();
+        let matchedPrefix = null;
+        const tagRe = /<[A-Za-z_][\w:.-]*\b(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+        let tagMatch;
+        while ((tagMatch = tagRe.exec(existingXMP)) !== null) {
+            const tag = tagMatch[0];
+            const ourMatch = tag.match(
+                /\bxmlns:([A-Za-z_][\w.-]*)=["']http:\/\/electrosaur\.org\/reveal\/[^"']*["']/
+            );
+            if (ourMatch && ourMatch[1] && !matchedPrefix) {
+                matchedPrefix = ourMatch[1];
+            }
+            const anyRe = /\bxmlns:([A-Za-z_][\w.-]*)=["'][^"']*["']/g;
+            let anyMatch;
+            while ((anyMatch = anyRe.exec(tag)) !== null) {
+                boundPrefixes.add(anyMatch[1]);
+            }
+        }
+        let prefix = matchedPrefix;
+        const hasNsBinding = Boolean(matchedPrefix);
+        if (!prefix) {
+            prefix = 'reveal';
+            let idx = 1;
+            while (boundPrefixes.has(prefix)) {
+                prefix = `reveal${idx++}`;
+            }
+        }
+        const escPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
         // ── Step 2: Build reveal XML block ──
-        const xml = PhotoshopBridge._buildRevealXML(manifest);
+        const xml = PhotoshopBridge._buildRevealXML(manifest, prefix);
 
         // ── Step 3: Inject into existing XMP via string surgery ──
         let modified = existingXMP;
 
-        // Strip any previous reveal block (idempotent re-write)
+        // Strip any previous reveal comment block, child elements, and XMPToolkit-compacted attributes
         modified = modified.replace(
-            /\n? *<!-- REVEAL:BEGIN -->[\s\S]*?<!-- REVEAL:END -->\n?/g, ''
+            /\r?\n?[ \t]*<!-- REVEAL:BEGIN -->[\s\S]*?<!-- REVEAL:END -->/g, ''
         );
-
-        // Add namespace declaration to rdf:Description if missing
-        if (!modified.includes('xmlns:reveal=')) {
+        const prefixes =
+            prefix === 'reveal' || boundPrefixes.has('reveal') ? [prefix] : [prefix, 'reveal'];
+        for (const p of prefixes) {
+            const ep = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             modified = modified.replace(
-                /(<rdf:Description\b[^>]*?)(>)/,
-                `$1\n            xmlns:reveal="${REVEAL_NS}"$2`
+                new RegExp(`\\r?\\n?[ \\t]*<${ep}:([A-Za-z0-9_]+)\\b[^>]*>[\\s\\S]*?<\\/${ep}:\\1>`, 'g'),
+                ''
+            );
+            modified = modified.replace(
+                new RegExp(`\\r?\\n?[ \\t]*<${ep}:[A-Za-z0-9_]+\\b[^>]*\\/>`, 'g'),
+                ''
+            );
+            const attrRe = new RegExp(`\\s+${ep}:[A-Za-z0-9_]+=(?:"[^"]*"|'[^']*')`, 'g');
+            modified = modified.replace(
+                /<rdf:Description\b(?:[^>"']|"[^"]*"|'[^']*')*>/g,
+                (tag) => tag.replace(attrRe, '')
             );
         }
 
-        // Insert our block before closing </rdf:Description>
-        // (handle both self-closing and normal closing forms)
-        if (modified.includes('</rdf:Description>')) {
+        // Add namespace declaration to rdf:Description if missing (URI-verified & safe on self-closing <rdf:Description ... />)
+        const descHasNs = new RegExp(
+            `<rdf:Description\\b(?:[^>"']|"[^"]*"|'[^']*')*?\\bxmlns:${escPrefix}=["']http:\\/\\/electrosaur\\.org\\/reveal\\/[^"']*["']`
+        ).test(modified);
+        if (!hasNsBinding && !descHasNs) {
             modified = modified.replace(
-                '</rdf:Description>',
-                xml + '\n         </rdf:Description>'
+                /(<rdf:Description\b(?:[^>"']|"[^"]*"|'[^']*')*?)(\s*\/?>)/,
+                `$1\n            xmlns:${prefix}="${REVEAL_NS}"$2`
+            );
+        }
+
+        // Inject immediately after root <rdf:Description ...> opening tag (never inside nested <xmpMM:History> structs!)
+        const scopedOpenRe = new RegExp(
+            `(<rdf:Description\\b(?:[^>"']|"[^"]*"|'[^']*')*?\\bxmlns:${escPrefix}=["']http:\\/\\/electrosaur\\.org\\/reveal\\/[^"']*["'](?:[^>"']|"[^"]*"|'[^']*')*?)(?:(\\s*\\/>)|(>))`
+        );
+        if (scopedOpenRe.test(modified)) {
+            modified = modified.replace(scopedOpenRe, (_, openAttrs, selfClose) =>
+                selfClose !== undefined
+                    ? `${openAttrs}>\n${xml}\n         </rdf:Description>`
+                    : `${openAttrs}>\n${xml}`
             );
         } else {
-            // Self-closing <rdf:Description ... /> — open it
             modified = modified.replace(
-                /(<rdf:Description\b[^>]*?)\s*\/>/,
-                `$1>\n${xml}\n         </rdf:Description>`
+                /(<rdf:Description\b(?:[^>"']|"[^"]*"|'[^']*')*?)(?:(\s*\/>)|(>))/,
+                (_, openAttrs, selfClose) =>
+                    selfClose !== undefined
+                        ? `${openAttrs}>\n${xml}\n         </rdf:Description>`
+                        : `${openAttrs}>\n${xml}`
             );
         }
 
@@ -402,127 +458,129 @@ class PhotoshopBridge {
      * @param {Object} manifest
      * @returns {string} XML fragment
      */
-    static _buildRevealXML(manifest) {
+    static _buildRevealXML(manifest, prefix = 'reveal') {
         const I = '         '; // 9-space indent to match Photoshop XMP formatting
+        const P = prefix || 'reveal';
         const lines = [];
         lines.push(`${I}<!-- REVEAL:BEGIN -->`);
 
         const esc = (v) => String(v)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+            .replace(/'/g, '&apos;');
 
         // ── Meta ──
         // reveal:version = plugin version; reveal:dnaVersion = DNA schema version
         const pluginVersion = (manifest.meta && manifest.meta.generator)
             ? manifest.meta.generator.replace(/.*v/i, '') : '1.0.0';
-        lines.push(`${I}<reveal:manifestVersion>2.1</reveal:manifestVersion>`);
-        lines.push(`${I}<reveal:version>${esc(pluginVersion)}</reveal:version>`);
+        lines.push(`${I}<${P}:manifestVersion>2.1</${P}:manifestVersion>`);
+        lines.push(`${I}<${P}:version>${esc(pluginVersion)}</${P}:version>`);
         if (manifest.dna && manifest.dna.version) {
-            lines.push(`${I}<reveal:dnaVersion>${esc(manifest.dna.version)}</reveal:dnaVersion>`);
+            lines.push(`${I}<${P}:dnaVersion>${esc(manifest.dna.version)}</${P}:dnaVersion>`);
         }
         const dpi = (manifest.meta && (manifest.meta.resolution || manifest.meta.dpi)) || 300;
         if (manifest.meta) {
-            lines.push(`${I}<reveal:generator>${esc(manifest.meta.generator)}</reveal:generator>`);
-            lines.push(`${I}<reveal:timestamp>${esc(manifest.meta.timestamp)}</reveal:timestamp>`);
-            lines.push(`${I}<reveal:filename>${esc(manifest.meta.filename)}</reveal:filename>`);
-            lines.push(`${I}<reveal:width>${manifest.meta.width}</reveal:width>`);
-            lines.push(`${I}<reveal:height>${manifest.meta.height}</reveal:height>`);
-            lines.push(`${I}<reveal:dpi>${dpi}</reveal:dpi>`);
-            lines.push(`${I}<reveal:bitDepth>${manifest.meta.bitDepth}</reveal:bitDepth>`);
+            lines.push(`${I}<${P}:generator>${esc(manifest.meta.generator)}</${P}:generator>`);
+            lines.push(`${I}<${P}:timestamp>${esc(manifest.meta.timestamp)}</${P}:timestamp>`);
+            lines.push(`${I}<${P}:filename>${esc(manifest.meta.filename)}</${P}:filename>`);
+            lines.push(`${I}<${P}:width>${manifest.meta.width}</${P}:width>`);
+            lines.push(`${I}<${P}:height>${manifest.meta.height}</${P}:height>`);
+            lines.push(`${I}<${P}:dpi>${dpi}</${P}:dpi>`);
+            lines.push(`${I}<${P}:bitDepth>${manifest.meta.bitDepth}</${P}:bitDepth>`);
         }
 
         // ── Archetype ──
         if (manifest.archetype) {
             const a = manifest.archetype;
-            lines.push(`${I}<reveal:archetype>${esc(a.id)}</reveal:archetype>`);
-            lines.push(`${I}<reveal:archetypeName>${esc(a.name)}</reveal:archetypeName>`);
-            lines.push(`${I}<reveal:archetypeScore>${a.score}</reveal:archetypeScore>`);
+            lines.push(`${I}<${P}:archetype>${esc(a.id)}</${P}:archetype>`);
+            lines.push(`${I}<${P}:archetypeName>${esc(a.name)}</${P}:archetypeName>`);
+            lines.push(`${I}<${P}:archetypeScore>${a.score}</${P}:archetypeScore>`);
             if (a.breakdown) {
                 const b = a.breakdown;
-                lines.push(`${I}<reveal:scoreStructural>${b.structural || 0}</reveal:scoreStructural>`);
-                lines.push(`${I}<reveal:scoreSector>${b.sectorAffinity || 0}</reveal:scoreSector>`);
-                lines.push(`${I}<reveal:scorePattern>${b.pattern || 0}</reveal:scorePattern>`);
+                lines.push(`${I}<${P}:scoreStructural>${b.structural || 0}</${P}:scoreStructural>`);
+                lines.push(`${I}<${P}:scoreSector>${b.sectorAffinity || 0}</${P}:scoreSector>`);
+                lines.push(`${I}<${P}:scorePattern>${b.pattern || 0}</${P}:scorePattern>`);
             }
         }
 
         // ── Config ──
         if (manifest.config) {
             const c = manifest.config;
-            if (c.targetColors != null) lines.push(`${I}<reveal:targetColors>${c.targetColors}</reveal:targetColors>`);
-            if (c.distanceMetric) lines.push(`${I}<reveal:distanceMetric>${esc(c.distanceMetric)}</reveal:distanceMetric>`);
-            if (c.ditherType) lines.push(`${I}<reveal:ditherType>${esc(c.ditherType)}</reveal:ditherType>`);
-            if (c.engineType) lines.push(`${I}<reveal:engineType>${esc(c.engineType)}</reveal:engineType>`);
+            if (c.targetColors != null) lines.push(`${I}<${P}:targetColors>${c.targetColors}</${P}:targetColors>`);
+            if (c.distanceMetric) lines.push(`${I}<${P}:distanceMetric>${esc(c.distanceMetric)}</${P}:distanceMetric>`);
+            if (c.ditherType) lines.push(`${I}<${P}:ditherType>${esc(c.ditherType)}</${P}:ditherType>`);
+            if (c.engineType) lines.push(`${I}<${P}:engineType>${esc(c.engineType)}</${P}:engineType>`);
         }
 
         // ── Metrics ──
         if (manifest.metrics) {
             const m = manifest.metrics;
-            if (m.avgDeltaE != null) lines.push(`${I}<reveal:avgDeltaE>${m.avgDeltaE.toFixed(2)}</reveal:avgDeltaE>`);
-            lines.push(`${I}<reveal:layerCount>${m.layerCount || 0}</reveal:layerCount>`);
-            lines.push(`${I}<reveal:elapsedMs>${m.elapsedMs || 0}</reveal:elapsedMs>`);
+            if (m.avgDeltaE != null) lines.push(`${I}<${P}:avgDeltaE>${m.avgDeltaE.toFixed(2)}</${P}:avgDeltaE>`);
+            lines.push(`${I}<${P}:layerCount>${m.layerCount || 0}</${P}:layerCount>`);
+            lines.push(`${I}<${P}:elapsedMs>${m.elapsedMs || 0}</${P}:elapsedMs>`);
         }
 
         // ── DNA ──
         if (manifest.dna) {
             const g = manifest.dna.global || manifest.dna.signature || {};
-            if (g.l != null || g.meanL != null) lines.push(`${I}<reveal:dnaL>${(g.l || g.meanL || 0).toFixed(1)}</reveal:dnaL>`);
-            if (g.c != null || g.meanC != null) lines.push(`${I}<reveal:dnaC>${(g.c || g.meanC || 0).toFixed(1)}</reveal:dnaC>`);
-            if (g.k != null || g.blackness != null) lines.push(`${I}<reveal:dnaK>${(g.k || g.blackness || 0).toFixed(3)}</reveal:dnaK>`);
-            if (g.hue_entropy != null || g.entropy != null) lines.push(`${I}<reveal:dnaEntropy>${(g.hue_entropy || g.entropy || 0).toFixed(2)}</reveal:dnaEntropy>`);
-            if (g.temperature_bias != null || g.temperature != null) lines.push(`${I}<reveal:dnaTemperature>${(g.temperature_bias || g.temperature || 0).toFixed(2)}</reveal:dnaTemperature>`);
+            if (g.l != null || g.meanL != null) lines.push(`${I}<${P}:dnaL>${(g.l || g.meanL || 0).toFixed(1)}</${P}:dnaL>`);
+            if (g.c != null || g.meanC != null) lines.push(`${I}<${P}:dnaC>${(g.c || g.meanC || 0).toFixed(1)}</${P}:dnaC>`);
+            if (g.k != null || g.blackness != null) lines.push(`${I}<${P}:dnaK>${(g.k || g.blackness || 0).toFixed(3)}</${P}:dnaK>`);
+            if (g.hue_entropy != null || g.entropy != null) lines.push(`${I}<${P}:dnaEntropy>${(g.hue_entropy || g.entropy || 0).toFixed(2)}</${P}:dnaEntropy>`);
+            if (g.temperature_bias != null || g.temperature != null) lines.push(`${I}<${P}:dnaTemperature>${(g.temperature_bias || g.temperature || 0).toFixed(2)}</${P}:dnaTemperature>`);
             const ds = manifest.dna.dominant_sector || (manifest.dna.statistics && manifest.dna.statistics.dominantSector);
-            if (ds) lines.push(`${I}<reveal:dominantSector>${esc(ds)}</reveal:dominantSector>`);
+            if (ds) lines.push(`${I}<${P}:dominantSector>${esc(ds)}</${P}:dominantSector>`);
         }
 
         // ── Knobs ──
         if (manifest.knobs) {
             const k = manifest.knobs;
-            lines.push(`${I}<reveal:minVolume>${k.minVolume || 0}</reveal:minVolume>`);
-            lines.push(`${I}<reveal:speckleRescue>${k.speckleRescue || 0}</reveal:speckleRescue>`);
-            lines.push(`${I}<reveal:shadowClamp>${k.shadowClamp || 0}</reveal:shadowClamp>`);
-            lines.push(`${I}<reveal:trapSize>${k.trapSize || 0}</reveal:trapSize>`);
+            lines.push(`${I}<${P}:minVolume>${k.minVolume || 0}</${P}:minVolume>`);
+            lines.push(`${I}<${P}:speckleRescue>${k.speckleRescue || 0}</${P}:speckleRescue>`);
+            lines.push(`${I}<${P}:shadowClamp>${k.shadowClamp || 0}</${P}:shadowClamp>`);
+            lines.push(`${I}<${P}:trapSize>${k.trapSize || 0}</${P}:trapSize>`);
             const trapPx = k.trapSize > 0 ? Math.max(1, Math.round(k.trapSize * dpi / 72)) : 0;
-            lines.push(`${I}<reveal:trapPx>${trapPx}</reveal:trapPx>`);
+            lines.push(`${I}<${P}:trapPx>${trapPx}</${P}:trapPx>`);
             const meshTPI = k.meshSize || 0;
-            lines.push(`${I}<reveal:meshSize>${meshTPI}</reveal:meshSize>`);
+            lines.push(`${I}<${P}:meshSize>${meshTPI}</${P}:meshSize>`);
             const threadDiaUm = k.threadDiaUm != null
                 ? k.threadDiaUm
                 : (meshTPI > 0 ? Reveal.MeshPhysics.getDefaultThreadDiaUm(meshTPI) : 0);
-            lines.push(`${I}<reveal:threadDiaUm>${threadDiaUm}</reveal:threadDiaUm>`);
+            lines.push(`${I}<${P}:threadDiaUm>${threadDiaUm}</${P}:threadDiaUm>`);
             const ruleOfN = k.ruleOfN != null ? k.ruleOfN : 1.75;
-            lines.push(`${I}<reveal:ruleOfN>${ruleOfN}</reveal:ruleOfN>`);
+            lines.push(`${I}<${P}:ruleOfN>${ruleOfN}</${P}:ruleOfN>`);
             const minDotPx = meshTPI > 0 ? Reveal.MeshPhysics.minDotPx(meshTPI, dpi, ruleOfN, threadDiaUm) : 0;
-            lines.push(`${I}<reveal:minDotPx>${minDotPx}</reveal:minDotPx>`);
-            lines.push(`${I}<reveal:dualScale>true</reveal:dualScale>`);
+            lines.push(`${I}<${P}:minDotPx>${minDotPx}</${P}:minDotPx>`);
+            lines.push(`${I}<${P}:dualScale>true</${P}:dualScale>`);
         }
 
         const screenCount = (manifest.metrics && manifest.metrics.layerCount > 0)
             ? manifest.metrics.layerCount
             : ((manifest.palette && manifest.palette.length) || 0);
-        lines.push(`${I}<reveal:screenCount>${screenCount}</reveal:screenCount>`);
-        lines.push(`${I}<reveal:plateCount>${screenCount}</reveal:plateCount>`);
+        lines.push(`${I}<${P}:screenCount>${screenCount}</${P}:screenCount>`);
+        lines.push(`${I}<${P}:plateCount>${screenCount}</${P}:plateCount>`);
 
         // ── Palette (ordered list) ──
         if (manifest.palette && manifest.palette.length > 0) {
-            lines.push(`${I}<reveal:palette>`);
+            lines.push(`${I}<${P}:palette>`);
             lines.push(`${I} <rdf:Seq>`);
             for (const c of manifest.palette) {
                 lines.push(`${I}  <rdf:li>${esc(c.hex)} L=${c.L} a=${c.a} b=${c.b} ${c.coverage}</rdf:li>`);
             }
             lines.push(`${I} </rdf:Seq>`);
-            lines.push(`${I}</reveal:palette>`);
+            lines.push(`${I}</${P}:palette>`);
         }
 
         // ── Rankings (top 5) ──
         if (manifest.archetype && manifest.archetype.rankings) {
             const top5 = manifest.archetype.rankings.slice(0, 5);
-            lines.push(`${I}<reveal:rankings>`);
+            lines.push(`${I}<${P}:rankings>`);
             lines.push(`${I} <rdf:Seq>`);
             for (const r of top5) {
                 lines.push(`${I}  <rdf:li>${esc(r.name)}: ${r.score}</rdf:li>`);
             }
             lines.push(`${I} </rdf:Seq>`);
-            lines.push(`${I}</reveal:rankings>`);
+            lines.push(`${I}</${P}:rankings>`);
         }
 
         // ── Surgery ──
@@ -534,11 +592,11 @@ class PhotoshopBridge {
             if (hasOverrides || hasMerges || hasDeletions) {
                 if (hasOverrides) {
                     for (const [idx, lab] of Object.entries(s.overrides)) {
-                        lines.push(`${I}<reveal:override_${idx}>L=${lab.L} a=${lab.a} b=${lab.b}</reveal:override_${idx}>`);
+                        lines.push(`${I}<${P}:override_${idx}>L=${lab.L} a=${lab.a} b=${lab.b}</${P}:override_${idx}>`);
                     }
                 }
                 if (hasDeletions) {
-                    lines.push(`${I}<reveal:deletions>${s.deletions.join(',')}</reveal:deletions>`);
+                    lines.push(`${I}<${P}:deletions>${s.deletions.join(',')}</${P}:deletions>`);
                 }
             }
         }
