@@ -539,9 +539,13 @@ function initPlugin() {
                 const f = data.dnaFidelity;
                 const score = Math.round(f.fidelity);
                 _setStatRated(dnaFidelityEl, 'dna', score, 'DNA ');
+                const hueDeg = f.hueShiftDeg != null ? f.hueShiftDeg : 0;
+                const dc = f.global && f.global.c ? f.global.c.delta : 0;
+                const dSigL = f.global && f.global.l_std_dev ? f.global.l_std_dev.delta : 0;
+                const summary = `Hue ${hueDeg}\u00b0 \u00b7 \u0394C ${dc >= 0 ? '+' : ''}${dc.toFixed(1)} \u00b7 \u0394\u03c3L ${dSigL >= 0 ? '+' : ''}${dSigL.toFixed(1)}`;
                 dnaFidelityEl.title = f.alerts.length
-                    ? f.alerts.join('\n')
-                    : 'No drift detected';
+                    ? `${summary}\n${f.alerts.join('\n')}`
+                    : `${summary} (no drift alerts)`;
             }
 
             updateMatchScore();

@@ -71,8 +71,44 @@ const ALERT_RULES = [
     }
 ];
 
+const SECTOR_ORDER = [
+    'red', 'orange', 'yellow', 'chartreuse', 'green', 'cyan',
+    'azure', 'blue', 'purple', 'magenta', 'pink', 'rose'
+];
+
 const SECTOR_DRIFT_THRESHOLD = 1.0;
-const FIDELITY_DECAY = 1.2; // exp(-decay * distance) — targets avg F≈80 on TESTIMAGES
+const HUE_DRIFT_RANGE = 0.35;          // 0.35 ≈ 63° image-wide circular hue shift
+const HUE_DRIFT_WEIGHT = 2.0;
+const NEUTRAL_SHIFT_RANGE = 0.30;      // 30% of image flipping neutral ↔ chromatic
+const NEUTRAL_SHIFT_WEIGHT = 2.0;
+const SECTOR_CHROMA_RANGE = 25;        // 25 C* weighted per-sector chroma drift
+const SECTOR_CHROMA_WEIGHT = 1.5;
+const FIDELITY_DECAY = 1.2;            // exp(-decay * distance) — targets avg F≈80 on TESTIMAGES
+
+/**
+ * Exact 1D Circular Earth Mover's Distance (Wasserstein-1) on a 12-sector hue ring.
+ * Returns normalized distance in [0, 1] where 1.0 = 180° (6-sector) average rotation.
+ *
+ * @param {number[]} p - Normalized input sector weights (length 12, sum = 1)
+ * @param {number[]} q - Normalized output sector weights (length 12, sum = 1)
+ * @returns {number} Normalized circular EMD in [0, 1]
+ */
+function circularHueEMD(p, q) {
+    const cdf = new Array(12);
+    let acc = 0;
+    for (let i = 0; i < 12; i++) {
+        acc += p[i] - q[i];
+        cdf[i] = acc;
+    }
+    const sorted = cdf.slice().sort((a, b) => a - b);
+    const median = 0.5 * (sorted[5] + sorted[6]);
+    let emd = 0;
+    for (let i = 0; i < 12; i++) {
+        emd += Math.abs(cdf[i] - median);
+    }
+    // Max circular distance on a 12-bin ring is 6 bins (180°)
+    return Math.min(1, emd / 6);
+}
 
 const DNAFidelity = {
 
@@ -81,11 +117,21 @@ const DNAFidelity = {
      *
      * @param {Object} inputDNA - DNA v2.0 from original image
      * @param {Object} outputDNA - DNA v2.0 from posterized output
-     * @returns {Object} { global, sectors, sectorDrift, fidelity, alerts }
+     * @returns {Object} { global, sectors, sectorDrift, hueDrift, hueShiftDeg, neutralShift, sectorChromaDrift, fidelity, alerts }
      */
     compare(inputDNA, outputDNA) {
         if (!inputDNA || !inputDNA.global || !outputDNA || !outputDNA.global) {
-            return { global: {}, sectors: {}, sectorDrift: 0, fidelity: 100, alerts: [] };
+            return {
+                global: {},
+                sectors: {},
+                sectorDrift: 0,
+                hueDrift: 0,
+                hueShiftDeg: 0,
+                neutralShift: 0,
+                sectorChromaDrift: 0,
+                fidelity: 100,
+                alerts: []
+            };
         }
 
         const inG = inputDNA.global;
@@ -140,6 +186,61 @@ const DNAFidelity = {
 
         sectorDrift = parseFloat(sectorDrift.toFixed(4));
 
+        // ── Ordered 12-sector circular hue EMD, neutral shift & per-sector chroma drift ──
+        const wIn = new Array(12);
+        const wOut = new Array(12);
+        let sumIn = 0;
+        let sumOut = 0;
+        let chromaDiffSum = 0;
+        let sharedWeightSum = 0;
+
+        for (let i = 0; i < 12; i++) {
+            const name = SECTOR_ORDER[i];
+            const wi = Number(inSectors[name] && inSectors[name].weight) || 0;
+            const wo = Number(outSectors[name] && outSectors[name].weight) || 0;
+            wIn[i] = wi;
+            wOut[i] = wo;
+            sumIn += wi;
+            sumOut += wo;
+
+            if (wi > 0.005 && wo > 0.005) {
+                const cIn = Number(inSectors[name] && inSectors[name].cMean) || 0;
+                const cOut = Number(outSectors[name] && outSectors[name].cMean) || 0;
+                const wShared = Math.min(wi, wo);
+                chromaDiffSum += wShared * Math.abs(cOut - cIn);
+                sharedWeightSum += wShared;
+            }
+        }
+
+        const neutralIn = Math.max(0, 1 - sumIn);
+        const neutralOut = Math.max(0, 1 - sumOut);
+        const neutralShiftSigned = neutralOut - neutralIn;
+        const neutralShift = parseFloat(Math.abs(neutralShiftSigned).toFixed(4));
+
+        let hueDrift = 0;
+        if (sumIn > 0.01 && sumOut > 0.01) {
+            const p = wIn.map(w => w / sumIn);
+            const q = wOut.map(w => w / sumOut);
+            const chromaticMass = Math.min(1, Math.min(sumIn, sumOut));
+            hueDrift = circularHueEMD(p, q) * chromaticMass;
+        }
+        hueDrift = parseFloat(hueDrift.toFixed(4));
+        const hueShiftDeg = Math.round(hueDrift * 180);
+
+        const rawSectorChroma = sharedWeightSum > 0.01 ? (chromaDiffSum / sharedWeightSum) : 0;
+        const sectorChromaDrift = parseFloat(rawSectorChroma.toFixed(2));
+
+        // Fold structural sector terms into total DNA distance
+        const hueNorm = hueDrift / HUE_DRIFT_RANGE;
+        sumSqNorm += HUE_DRIFT_WEIGHT * hueNorm * hueNorm;
+
+        const neutralNorm = neutralShift / NEUTRAL_SHIFT_RANGE;
+        sumSqNorm += NEUTRAL_SHIFT_WEIGHT * neutralNorm * neutralNorm;
+
+        const sectorChromaWeighted = rawSectorChroma * Math.min(1, sharedWeightSum);
+        const sectorChromaNorm = sectorChromaWeighted / SECTOR_CHROMA_RANGE;
+        sumSqNorm += SECTOR_CHROMA_WEIGHT * sectorChromaNorm * sectorChromaNorm;
+
         // ── Fidelity score (0-100) ──
         const distance = Math.sqrt(sumSqNorm);
         const fidelity = Math.round(100 * Math.exp(-FIDELITY_DECAY * distance));
@@ -158,7 +259,31 @@ const DNAFidelity = {
             alerts.push(`Sector redistribution (${sectorDrift.toFixed(2)})`);
         }
 
-        return { global, sectors, sectorDrift, fidelity, alerts };
+        if (hueDrift > 0.15) {
+            alerts.push(`Hue shift (${hueShiftDeg}° avg)`);
+        }
+
+        if (neutralShift > 0.15) {
+            const pct = Math.round(neutralShiftSigned * 100);
+            const dir = pct > 0 ? `+${pct}% neutral` : `${Math.abs(pct)}% more chromatic`;
+            alerts.push(`Neutral/chroma shift (${dir})`);
+        }
+
+        if (sectorChromaDrift > 10 && Math.abs(global.c ? global.c.delta : 0) <= 5.0) {
+            alerts.push(`Per-hue chroma drift (±${sectorChromaDrift.toFixed(1)} C*)`);
+        }
+
+        return {
+            global,
+            sectors,
+            sectorDrift,
+            hueDrift,
+            hueShiftDeg,
+            neutralShift,
+            sectorChromaDrift,
+            fidelity,
+            alerts
+        };
     },
 
     /**

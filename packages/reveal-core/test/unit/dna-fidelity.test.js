@@ -156,9 +156,85 @@ describe('DNAFidelity', () => {
             const result1 = DNAFidelity.compare(null, makeDNA());
             expect(result1.fidelity).toBe(100);
             expect(result1.alerts).toHaveLength(0);
+            expect(result1.hueDrift).toBe(0);
+            expect(result1.neutralShift).toBe(0);
+            expect(result1.sectorChromaDrift).toBe(0);
 
             const result2 = DNAFidelity.compare(makeDNA(), null);
             expect(result2.fidelity).toBe(100);
+        });
+
+        it('should treat red→rose wraparound identically to red→orange (30° circular EMD)', () => {
+            const input = makeDNA({}, { red: { weight: 1.0, cMean: 40 } });
+            const toOrange = makeDNA({}, { orange: { weight: 1.0, cMean: 40 } });
+            const toRose = makeDNA({}, { rose: { weight: 1.0, cMean: 40 } });
+
+            const resOrange = DNAFidelity.compare(input, toOrange);
+            const resRose = DNAFidelity.compare(input, toRose);
+
+            expect(resOrange.hueDrift).toBeCloseTo(1 / 6, 3);
+            expect(resRose.hueDrift).toBeCloseTo(1 / 6, 3);
+            expect(resOrange.hueShiftDeg).toBe(30);
+            expect(resRose.hueShiftDeg).toBe(30);
+            expect(resOrange.fidelity).toBe(resRose.fidelity);
+            expect(resOrange.fidelity).toBeLessThan(100);
+        });
+
+        it('should penalize opposite hue shift (180°) much more than adjacent shift (30°)', () => {
+            const input = makeDNA({}, { red: { weight: 1.0, cMean: 40 } });
+            const adjacent = makeDNA({}, { orange: { weight: 1.0, cMean: 40 } });
+            const opposite = makeDNA({}, { azure: { weight: 1.0, cMean: 40 } });
+
+            const resAdj = DNAFidelity.compare(input, adjacent);
+            const resOpp = DNAFidelity.compare(input, opposite);
+
+            expect(resOpp.hueDrift).toBeCloseTo(1.0, 3);
+            expect(resOpp.hueShiftDeg).toBe(180);
+            expect(resOpp.hueDrift).toBeGreaterThan(resAdj.hueDrift);
+            expect(resOpp.fidelity).toBeLessThan(resAdj.fidelity);
+            expect(resOpp.alerts.some(a => a.includes('Hue shift'))).toBe(true);
+        });
+
+        it('should detect neutral-to-chromatic mass shift and lower fidelity', () => {
+            const input = makeDNA({}, {}); // 100% neutral
+            const output = makeDNA({}, { blue: { weight: 0.6, cMean: 25 } }); // 60% chromatic
+
+            const result = DNAFidelity.compare(input, output);
+
+            expect(result.neutralShift).toBeCloseTo(0.6, 3);
+            expect(result.fidelity).toBeLessThan(60);
+            expect(result.alerts.some(a => a.includes('Neutral/chroma shift'))).toBe(true);
+        });
+
+        it('should catch opposing per-sector chroma drift even when global Δc is zero', () => {
+            const input = makeDNA({ c: 40 }, {
+                red: { weight: 0.5, cMean: 40 },
+                blue: { weight: 0.5, cMean: 40 }
+            });
+            // Red oversaturated +20, blue washed out -20 → global Δc = 0
+            const output = makeDNA({ c: 40 }, {
+                red: { weight: 0.5, cMean: 60 },
+                blue: { weight: 0.5, cMean: 20 }
+            });
+
+            const result = DNAFidelity.compare(input, output);
+
+            expect(result.global.c.delta).toBe(0);
+            expect(result.hueDrift).toBe(0);
+            expect(result.sectorChromaDrift).toBeCloseTo(20, 1);
+            expect(result.fidelity).toBeLessThan(70);
+            expect(result.alerts.some(a => a.includes('Per-hue chroma drift'))).toBe(true);
+        });
+
+        it('should return zero hue/neutral/chroma drift for identical grayscale DNAs', () => {
+            const gray = makeDNA({ c: 0 }, {});
+            const result = DNAFidelity.compare(gray, gray);
+
+            expect(result.hueDrift).toBe(0);
+            expect(result.hueShiftDeg).toBe(0);
+            expect(result.neutralShift).toBe(0);
+            expect(result.sectorChromaDrift).toBe(0);
+            expect(result.fidelity).toBe(100);
         });
     });
 
