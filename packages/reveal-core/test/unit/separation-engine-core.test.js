@@ -439,6 +439,54 @@ describe('SeparationEngine._despeckleMaskBySpan', () => {
         expect(mask[3 * width + 3]).toBe(255);     // Block A survives
         expect(mask[1 * width + 21]).toBe(0);      // Block B removed
     });
+
+    it('even minSpanPx=2 removes 1x1 specks and short 1px slivers while keeping 2x2 dots', () => {
+        const width = 20, height = 20;
+        const mask = new Uint8Array(width * height);
+
+        // 1x1 isolated speck at (3, 3) — must be removed!
+        mask[3 * width + 3] = 255;
+        // 1x3 short 1px sliver at (10..12, 3) — diagonal=2 < minLineLength(4), must be removed!
+        mask[3 * width + 10] = 255;
+        mask[3 * width + 11] = 255;
+        mask[3 * width + 12] = 255;
+        // 2x2 dot at (5..6, 12..13) — true 2px diameter, must survive!
+        mask[12 * width + 5] = 255;
+        mask[12 * width + 6] = 255;
+        mask[13 * width + 5] = 255;
+        mask[13 * width + 6] = 255;
+
+        const result = SeparationEngine._despeckleMaskBySpan(mask, width, height, 2);
+        expect(result.clustersRemoved).toBe(2);
+        expect(result.pixelsRemoved).toBe(4);
+        expect(mask[3 * width + 3]).toBe(0);
+        expect(mask[3 * width + 11]).toBe(0);
+        expect(mask[12 * width + 5]).toBe(255);
+    });
+
+    it('even minSpanPx=4 removes 3x3 blocks and 1px hairlines while keeping 4x4 blocks and 2px lines', () => {
+        const width = 30, height = 30;
+        const mask = new Uint8Array(width * height);
+
+        // 3x3 block at (2..4, 2..4) — narrower than 4px, must be removed!
+        for (let y = 2; y <= 4; y++) for (let x = 2; x <= 4; x++) mask[y * width + x] = 255;
+        // 1px-wide x 20px-long hairline at y=10 — lineSpan=2 rejects 1px!
+        for (let x = 5; x < 25; x++) mask[10 * width + x] = 255;
+        // 4x4 block at (2..5, 16..19) — meets 4px dot span, must survive!
+        for (let y = 16; y <= 19; y++) for (let x = 2; x <= 5; x++) mask[y * width + x] = 255;
+        // 2px-wide x 16px-long line at y=24..25 — meets lineSpan=2 and length>=8, must survive!
+        for (let x = 5; x < 21; x++) {
+            mask[24 * width + x] = 255;
+            mask[25 * width + x] = 255;
+        }
+
+        const result = SeparationEngine._despeckleMaskBySpan(mask, width, height, 4);
+        expect(result.clustersRemoved).toBe(2);
+        expect(mask[3 * width + 3]).toBe(0);
+        expect(mask[10 * width + 15]).toBe(0);
+        expect(mask[17 * width + 3]).toBe(255);
+        expect(mask[24 * width + 12]).toBe(255);
+    });
 });
 
 // ─────────────────────────────────────────────────

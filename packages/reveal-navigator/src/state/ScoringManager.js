@@ -103,7 +103,11 @@ class ScoringManager extends EventEmitter {
     getAllArchetypeScores() {
         if (!this._imageDNA) return [];
 
-        const archetypes = Reveal.ArchetypeLoader.loadArchetypes();
+        const allArchetypes = Reveal.ArchetypeLoader.loadArchetypes();
+        const archetypes = allArchetypes.filter(a => {
+            const cm = a.parameters && a.parameters.colorMode;
+            return cm !== 'bw' && cm !== 'grayscale';
+        });
         const mapper = new Reveal.ArchetypeMapper(archetypes);
         const scores = mapper.getTopMatches(this._imageDNA, archetypes.length);
 
@@ -235,7 +239,9 @@ class ScoringManager extends EventEmitter {
 
                 const quality = await this._proxyEngine.getPaletteWithQuality(config, knobs);
                 const deltaE = quality.meanDeltaE;
-                const colors = quality.rgbPalette ? quality.rgbPalette.length : 0;
+                const colors = quality.activeColorCount != null
+                    ? quality.activeColorCount
+                    : (quality.rgbPalette ? quality.rgbPalette.length : 0);
                 const edgeSurvival = quality.edgeSurvival;
 
                 if (this._scoringGeneration !== generation) {

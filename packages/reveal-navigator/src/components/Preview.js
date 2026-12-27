@@ -41,6 +41,9 @@ class Preview {
         this._trapOverlayActive = false;
         this._trapsLabel = this._createTrapsLabel();
 
+        // Preview zoom state ('fit', '1', '2')
+        this._zoomMode = 'fit';
+
         this._bindEvents();
         this._bindBlinkComparator();
     }
@@ -159,10 +162,58 @@ class Preview {
         }
     }
 
+    /**
+     * Set whole-preview zoom mode: 'fit' (fit container), '1' (100%), or '2' (200%).
+     * @param {string|number} mode
+     */
+    setZoom(mode) {
+        this._zoomMode = String(mode || 'fit');
+        this._applyZoomLayout();
+    }
+
+    resetZoom() {
+        this._zoomMode = 'fit';
+        this._applyZoomLayout();
+    }
+
+    _applyZoomLayout() {
+        if (!this._img) return;
+        const container = this._img.parentElement;
+        if (this._zoomMode === 'fit' || !this._dimensions) {
+            if (container) {
+                container.style.overflow = 'hidden';
+                container.style.alignItems = 'center';
+                container.style.justifyContent = 'center';
+                container.scrollLeft = 0;
+                container.scrollTop = 0;
+            }
+            this._img.style.width = '100%';
+            this._img.style.height = '100%';
+            this._img.style.maxWidth = '100%';
+            this._img.style.maxHeight = '100%';
+            this._img.style.objectFit = 'contain';
+        } else {
+            const factor = parseFloat(this._zoomMode) || 1;
+            const w = Math.round(this._dimensions.width * factor);
+            const h = Math.round(this._dimensions.height * factor);
+            if (container) {
+                container.style.overflow = 'auto';
+                container.style.alignItems = 'flex-start';
+                container.style.justifyContent = 'flex-start';
+            }
+            this._img.style.width = `${w}px`;
+            this._img.style.height = `${h}px`;
+            this._img.style.maxWidth = 'none';
+            this._img.style.maxHeight = 'none';
+            this._img.style.objectFit = 'fill';
+        }
+    }
+
     _onProxyReady(data) {
         try {
             this._dimensions = data.dimensions;
             this._renderBuffer(data.previewBuffer, data.dimensions.width, data.dimensions.height);
+            this._applyZoomLayout();
             this._setStatus(`${data.dimensions.width}\u00d7${data.dimensions.height} proxy | ${data.elapsedMs.toFixed(0)}ms`);
         } catch (err) {
             this._showError('Preview render failed: ' + err.message);

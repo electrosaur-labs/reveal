@@ -546,9 +546,21 @@ class ProxyEngine {
             { edgeSurvival: rawEdgeResult.edgeSurvival }
         );
 
+        // Count active (non-zero pixel) colors after minVolume so carousel #Colors sort matches live swatches
+        const activeCounts = new Uint32Array(result.paletteLab.length);
+        for (let i = 0; i < pixelCount; i++) {
+            const idx = colorIndices[i];
+            if (idx < activeCounts.length) activeCounts[idx]++;
+        }
+        let activeColorCount = 0;
+        for (let i = 0; i < activeCounts.length; i++) {
+            if (activeCounts[i] > 0) activeColorCount++;
+        }
+
         return {
             labPalette: result.paletteLab,
             rgbPalette: result.palette,
+            activeColorCount,
             meanDeltaE,
             edgeSurvival: edgeResult.edgeSurvival,
             significantEdges: edgeResult.significantEdges,

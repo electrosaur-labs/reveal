@@ -28,7 +28,6 @@ const Preview = require("./components/Preview");
 const ArchetypeCarousel = require("./components/ArchetypeCarousel");
 const MechanicalKnobs = require("./components/MechanicalKnobs");
 const PaletteSurgeon = require("./components/PaletteSurgeon");
-const Loupe = require("./components/Loupe");
 const CreditsController = require("./components/CreditsController");
 const pluginManifest = require("../manifest.json");
 
@@ -105,7 +104,6 @@ let preview = null;
 let carousel = null;
 let knobs = null;
 let surgeon = null;
-let loupe = null;
 let credits = null;
 // splashShownAt removed — splash screen eliminated
 let isIngesting = false;
@@ -113,6 +111,7 @@ let isProductionRunning = false;
 let currentDocId = null;    // Track which document we've ingested
 let dialogOpen = false;
 let _blackSnapJustChecked = false;  // one-shot: warn only on the click that turned it on, not every reread
+let _userSwappedArchetype = false;  // true if user explicitly swapped archetype before scoringComplete
 
 // ─── Bootstrap ───────────────────────────────────────────
 
@@ -188,20 +187,6 @@ function initPlugin() {
             logger.log('[Navigator] PaletteSurgeon init failed: ' + err.message);
         }
 
-        // Wire Loupe component (non-fatal)
-        try {
-            loupe = new Loupe(
-                document.getElementById('loupe-container'),
-                document.getElementById('loupe-img'),
-                document.getElementById('loupe-coords'),
-                document.getElementById('preview-img'),
-                sessionState,
-                document.getElementById('loupe-erev')
-            );
-        } catch (err) {
-            logger.log('[Navigator] Loupe init failed: ' + err.message);
-        }
-
         // Wire Credits Controller (non-fatal)
         try {
             const creditsOverlay = document.getElementById('credits-overlay');
@@ -240,23 +225,16 @@ function initPlugin() {
             });
         }
 
-        // Wire Loupe zoom dropdown
-        const loupeZoom = document.getElementById('loupe-zoom');
-        if (loupeZoom) {
-            loupeZoom.addEventListener('change', (e) => {
-                if (!loupe) return;
-                const factor = parseInt(e.target.value, 10);
-                if (factor === 0) {
-                    loupe.deactivate();
-                } else {
-                    if (!loupe.isActive) loupe.activate();
-                    loupe.setZoom(factor);
-                }
+        // Wire whole-preview Zoom dropdown
+        const previewZoom = document.getElementById('preview-zoom');
+        if (previewZoom) {
+            previewZoom.addEventListener('change', (e) => {
+                if (preview) preview.setZoom(e.target.value);
             });
         }
 
-        // Wire filter/sort help buttons (click to expand)
-        for (const id of ['filter-help-btn', 'sort-help-btn']) {
+        // Wire header, filter, and sort help buttons (click to expand)
+        for (const id of ['header-help-btn', 'filter-help-btn', 'sort-help-btn']) {
             const btn = document.getElementById(id);
             const text = document.getElementById(id.replace('-btn', '-text'));
             if (btn && text) {
@@ -303,7 +281,7 @@ function initPlugin() {
         // #picker-meshSize ('355-31' paired SAATI presets + #custom-mesh-row + #revert-meshSize).
         const PICKER_DEFS = [
             'engineType', 'splitMode', 'quantizer', 'distanceMetric', 'centroidStrategy', 'vibrancyMode',
-            'substrateMode', 'ditherType', 'colorMode', 'preprocessingIntensity'
+            'substrateMode', 'ditherType', 'preprocessingIntensity'
         ];
         for (const key of PICKER_DEFS) {
             const picker = document.getElementById(`picker-${key}`);
@@ -437,9 +415,22 @@ function initPlugin() {
             _updateScoringProgress(data.computed, data.total);
         });
 
-        // Background scoring done — reveal everything at once.
-        sessionState.on('scoringComplete', (data) => {
+        // Background scoring done — ensure Card 1 (top-ranked) is active, then reveal UI.
+        sessionState.on('scoringComplete', async () => {
             if (carousel) carousel.sortByDisplayedDeltaE();
+            const topCardId = carousel && typeof carousel.getFirstCardId === 'function'
+                ? carousel.getFirstCardId()
+                : null;
+            if (topCardId && !_userSwappedArchetype && sessionState.state.activeArchetypeId !== topCardId) {
+                try {
+                    await sessionState.swapArchetype(topCardId);
+                } catch (err) {
+                    logger.log(`[Navigator] Could not auto-select top card ${topCardId}: ${err.message}`);
+                }
+            }
+            const carouselEl = document.getElementById('carousel');
+            if (carouselEl) carouselEl.scrollLeft = 0;
+
             // Let carousel re-sort and card swatches render before revealing
             setTimeout(() => {
                 // Show preview image
@@ -454,23 +445,33 @@ function initPlugin() {
                 // Show right panel and header controls
                 const hudPanel = document.getElementById('hud-panel');
                 if (hudPanel) hudPanel.style.display = '';
+                for (const id of ['carousel-filter-label', 'carousel-sort-label']) {
+                    const el = document.getElementById(id);
+                    if (el) el.style.display = 'inline';
+                }
+                for (const id of ['carousel-filter-select', 'carousel-sort-select']) {
+                    const el = document.getElementById(id);
+                    if (el) el.style.display = 'inline-block';
+                }
+                const sortDirEl = document.getElementById('carousel-sort-dir');
+                if (sortDirEl) sortDirEl.style.display = 'inline-flex';
                 const proxyResLabel = document.getElementById('proxy-resolution-label');
-                if (proxyResLabel) proxyResLabel.setAttribute('style', 'display: inline; color:#888; font-size:10px; margin-left:4px;');
+                if (proxyResLabel) proxyResLabel.style.display = 'inline';
                 const proxyResEl = document.getElementById('proxy-resolution');
-                if (proxyResEl) proxyResEl.setAttribute('style', 'display: inline-block;');
-                const loupeLabel = document.getElementById('loupe-label');
-                if (loupeLabel) loupeLabel.setAttribute('style', 'display: inline; color:#e0e0e0; font-size:10px;');
-                const loupeZoom = document.getElementById('loupe-zoom');
-                if (loupeZoom) loupeZoom.setAttribute('style', 'display: inline-block;');
-                const loupeHelpBtn = document.getElementById('loupe-help-btn');
-                if (loupeHelpBtn) loupeHelpBtn.setAttribute('style', 'display: inline-block;');
+                if (proxyResEl) proxyResEl.style.display = 'inline-block';
+                const previewZoomLabel = document.getElementById('preview-zoom-label');
+                if (previewZoomLabel) previewZoomLabel.style.display = 'inline';
+                const previewZoomEl = document.getElementById('preview-zoom');
+                if (previewZoomEl) previewZoomEl.style.display = 'inline-block';
+                const headerHelpBtn = document.getElementById('header-help-btn');
+                if (headerHelpBtn) headerHelpBtn.style.display = 'inline-block';
                 const btnTrapInspectEl = document.getElementById('btn-trap-inspect');
                 if (btnTrapInspectEl) {
                     btnTrapInspectEl.style.display = 'inline-block';
                     btnTrapInspectEl.disabled = !(sessionState.state.trapSize > 0);
                 }
                 _hideProgress();
-            }, 250);
+            }, 150);
         });
 
         // When the user clicks a card, update the stats panel ΔE & Info from stored values
@@ -479,10 +480,10 @@ function initPlugin() {
             const infoObj = sessionState.getArchetypeInfo && sessionState.getArchetypeInfo();
             if (infoObj && infoObj.infoRetained != null) {
                 const infoEl = document.getElementById('stat-info');
-                _setStatRated(infoEl, 'info', infoObj.infoRetained, 'Info ', '%');
+                _setStatRated(infoEl, 'info', infoObj.infoRetained, 'Retained ', '%');
                 if (infoEl) {
                     const secPart = infoObj.sourceSectors > 0 ? ` \u00b7 Hues ${infoObj.keptSectors}/${infoObj.sourceSectors}` : '';
-                    infoEl.title = `Vocab ${infoObj.vocabR2 != null ? infoObj.vocabR2.toFixed(1) : '?'}%${secPart} \u00b7 Edge ${infoObj.edgeSurvival != null ? (infoObj.edgeSurvival <= 1 ? (infoObj.edgeSurvival * 100).toFixed(1) : infoObj.edgeSurvival.toFixed(1)) : '?'}% (Reveal-vs-Reveal partition info)`;
+                    infoEl.title = `Vocab ${infoObj.vocabR2 != null ? infoObj.vocabR2.toFixed(1) : '?'}%${secPart} \u00b7 Edge ${infoObj.edgeSurvival != null ? (infoObj.edgeSurvival <= 1 ? (infoObj.edgeSurvival * 100).toFixed(1) : infoObj.edgeSurvival.toFixed(1)) : '?'}% (partition info retained)`;
                 }
             }
         });
@@ -518,18 +519,13 @@ function initPlugin() {
             const overlay = document.getElementById('processing-overlay');
             if (overlay) overlay.classList.remove('visible');
 
-            const colorsEl = document.getElementById('stat-colors');
             const infoEl = document.getElementById('stat-info');
             const deltaEl = document.getElementById('stat-delta');
-            if (colorsEl && data.palette) {
-                const count = data.activeColorCount != null ? data.activeColorCount : data.palette.length;
-                colorsEl.textContent = `${count} colors`;
-            }
             if (infoEl && data.infoRetained && data.infoRetained.infoRetained != null) {
                 const ir = data.infoRetained;
-                _setStatRated(infoEl, 'info', ir.infoRetained, 'Info ', '%');
+                _setStatRated(infoEl, 'info', ir.infoRetained, 'Retained ', '%');
                 const secPart = ir.sourceSectors > 0 ? ` \u00b7 Hues ${ir.keptSectors}/${ir.sourceSectors}` : '';
-                infoEl.title = `Vocab ${ir.vocabR2.toFixed(1)}%${secPart} \u00b7 Edge ${ir.edgeSurvival.toFixed(1)}% (Reveal-vs-Reveal partition info)`;
+                infoEl.title = `Vocab ${ir.vocabR2.toFixed(1)}%${secPart} \u00b7 Edge ${ir.edgeSurvival.toFixed(1)}% (partition info retained)`;
             }
             _setStatRated(deltaEl, 'deltaE', sessionState.getArchetypeDeltaE(), '\u0394E ');
 
@@ -563,15 +559,6 @@ function initPlugin() {
             _hideProgress();
             _showError(err.message || 'An unknown error occurred', err.stack);
         });
-
-        // Wire Reread Document button — re-ingests from Photoshop
-        const btnReread = document.getElementById('btn-reread');
-        if (btnReread) {
-            btnReread.addEventListener('click', () => {
-                btnReread.disabled = true;
-                ingestActiveDocument(true);
-            });
-        }
 
         // ─── Black Snap (preprocessing — load-time only) ─────────
         // Not a reactive knob: it must run once, on the full-resolution
@@ -902,31 +889,18 @@ function showConfirmDialog(title, message, confirmLabel = 'OK') {
 /**
  * @param {boolean} showDialog - If true, validation errors show a modal dialog.
  *                                If false (auto-ingest), errors go to status bar only.
+ * @param {Object} [opts]
+ * @param {boolean} [opts.isInternalReread=false] - Preserve blackSnap/archetype only on internal reread.
  */
-async function ingestActiveDocument(showDialog) {
+async function ingestActiveDocument(showDialog, { isInternalReread = false } = {}) {
     if (isIngesting) return;
     isIngesting = true;
 
-    // blackSnap/blackSnapLMax must reset to defaults on an actual document
-    // SWITCH, but not on a reread of the SAME document — the checkbox's and
-    // slider's own change-triggered reread (and the plain "Reread Document"
-    // button) all go through this same function, and all need whatever
-    // value was just set to survive reset(). Must be computed before
-    // currentDocId is overwritten below.
-    let sameDocument = false;
-    try {
-        sameDocument = !!(currentDocId && app.activeDocument && app.activeDocument.id === currentDocId);
-    } catch (_) {
-        sameDocument = false;
-    }
+    const sameDocument = isInternalReread;
     const preservedBlackSnap = (sameDocument && sessionState) ? sessionState.state.blackSnap : false;
     const preservedBlackSnapLMax = (sameDocument && sessionState)
         ? sessionState.state.blackSnapLMax
         : Reveal.BlackSnap.DEFAULT_L_MAX;
-    // Same deal for the archetype selection — loadImage() below always
-    // re-runs DNA auto-matching from scratch, which is correct for an
-    // actual document switch but was silently discarding a manually-picked
-    // archetype on every same-document reread (e.g. checking Black Snap).
     const preservedArchetypeId = (sameDocument && sessionState) ? sessionState.state.activeArchetypeId : null;
 
     // Immediately clear stale content so old preview never flashes
@@ -1045,7 +1019,7 @@ function updateDocumentHeader(info) {
 }
 
 const HEADER_STAT_IDS = [
-    'stat-archetype-name', 'stat-sep-colors', 'stat-colors',
+    'stat-archetype-name',
     'stat-sep-info', 'stat-info',
     'stat-sep-delta', 'stat-delta',
     'stat-sep-fidelity', 'dna-fidelity-text',
@@ -1319,15 +1293,15 @@ async function handleLoadConfig() {
     // swap + knob updates + palette surgery, each separately awaited).
     const btnSave = document.getElementById('btn-save-config');
     const btnLoad = document.getElementById('btn-load-config');
-    const btnReread = document.getElementById('btn-reread');
     const btnReset = document.getElementById('btn-reset-top');
     const btnFinalize = document.getElementById('btn-finalize');
     const carouselEl = document.getElementById('carousel');
-    const toDisable = [btnSave, btnLoad, btnReread, btnReset, btnFinalize].filter(Boolean);
+    const toDisable = [btnSave, btnLoad, btnReset, btnFinalize].filter(Boolean);
     toDisable.forEach(b => { b.disabled = true; });
     if (carouselEl) carouselEl.style.pointerEvents = 'none';
 
     try {
+        _userSwappedArchetype = true;
         await sessionState.applySavedConfig(config);
         showToast('Config applied');
     } catch (err) {
@@ -1403,7 +1377,6 @@ async function handleFinalize() {
 function _closeDialog() {
     _resetFinalizeUI();
 
-    if (loupe) loupe.destroy();
     currentDocId = null;
     dialogOpen = false;
 
@@ -1471,17 +1444,29 @@ function _clearUI() {
     // Hide right panel and header controls (shown on proxyReady)
     const hudPanel = document.getElementById('hud-panel');
     if (hudPanel) hudPanel.style.display = 'none';
+    for (const id of ['carousel-filter-label', 'carousel-filter-select', 'carousel-sort-label', 'carousel-sort-select', 'carousel-sort-dir']) {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+    }
+    const filterSel = document.getElementById('carousel-filter-select');
+    if (filterSel) filterSel.value = 'top';
+    const sortSel = document.getElementById('carousel-sort-select');
+    if (sortSel) sortSel.value = 'score';
     const proxyResEl = document.getElementById('proxy-resolution');
     if (proxyResEl) { proxyResEl.style.display = 'none'; proxyResEl.value = '1000'; }
     Reveal.ProxyEngine.setProxyTargetSize(1000);
     const proxyResLabel = document.getElementById('proxy-resolution-label');
     if (proxyResLabel) proxyResLabel.style.display = 'none';
-    const loupeLabel = document.getElementById('loupe-label');
-    if (loupeLabel) loupeLabel.style.display = 'none';
-    const loupeZoom = document.getElementById('loupe-zoom');
-    if (loupeZoom) { loupeZoom.style.display = 'none'; loupeZoom.selectedIndex = 0; }
-    const loupeHelpBtn = document.getElementById('loupe-help-btn');
-    if (loupeHelpBtn) loupeHelpBtn.style.display = 'none';
+    const previewZoomLabel = document.getElementById('preview-zoom-label');
+    if (previewZoomLabel) previewZoomLabel.style.display = 'none';
+    const previewZoomEl = document.getElementById('preview-zoom');
+    if (previewZoomEl) { previewZoomEl.style.display = 'none'; previewZoomEl.value = 'fit'; }
+    const headerHelpBtn = document.getElementById('header-help-btn');
+    if (headerHelpBtn) headerHelpBtn.style.display = 'none';
+    const headerHelpText = document.getElementById('header-help-text');
+    if (headerHelpText) headerHelpText.classList.remove('visible');
+    if (preview) preview.resetZoom();
+    _userSwappedArchetype = false;
     const btnTrapInspectReset = document.getElementById('btn-trap-inspect');
     if (btnTrapInspectReset) { btnTrapInspectReset.style.display = 'none'; btnTrapInspectReset.textContent = 'Show Traps'; btnTrapInspectReset.classList.remove('active'); }
 
@@ -1506,7 +1491,6 @@ function _onDialogDismissed() {
     if (!dialogOpen) return;
     logger.log('[Navigator] Dialog dismissed by user');
 
-    if (loupe) loupe.destroy();
     currentDocId = null;
     dialogOpen = false;
     if (sessionState) sessionState.reset();

@@ -146,7 +146,7 @@ describe('MechanicalKnobs DOM & Reactive State Suite', () => {
     });
 
     describe('Pillar 2.3: Dynamic Readouts', () => {
-        it('formats ruleOfN-val with dynamic pixel readout N.NN (D px) and enforces min=1, step=0.25, default=1.75', () => {
+        it('formats ruleOfN-val with dynamic pixel readout N.NN (D px) and enforces min=1, step=0.25, default=7', () => {
             session.state.meshSize = 355;
             session.imageResolution = 300;
 
@@ -155,12 +155,12 @@ describe('MechanicalKnobs DOM & Reactive State Suite', () => {
 
             expect(ruleOfNEl.getAttribute('min')).toBe('1');
             expect(ruleOfNEl.getAttribute('step')).toBe('0.25');
-            expect(ruleOfNEl.getAttribute('value')).toBe('1.75');
+            expect(ruleOfNEl.getAttribute('value')).toBe('7');
 
-            // Default N = 1.75 -> ceil(1.75 * 300 / 355) = 2 px
-            ruleOfNEl.value = '1.75';
+            // Default N = 7 -> ceil(7 * 300 / 355) = 6 px
+            ruleOfNEl.value = '7';
             ruleOfNEl.dispatchEvent(new window.Event('input'));
-            expect(valEl.textContent).toBe('1.75 (2 px)');
+            expect(valEl.textContent).toBe('7.00 (6 px)');
 
             // Min N = 1.0 -> ceil(1.0 * 300 / 355) = 1 px
             ruleOfNEl.value = '1';
@@ -210,7 +210,7 @@ describe('MechanicalKnobs DOM & Reactive State Suite', () => {
             const ruleOfNEl = document.getElementById('knob-ruleOfN');
             const revertEl = document.getElementById('revert-ruleOfN');
 
-            // Initial: default is 1.75, revert icon should be hidden
+            // Initial: default is 7, revert icon should be hidden
             expect(revertEl.style.display).toBe('none');
 
             // Change to 5.25 -> revert icon becomes visible
@@ -219,10 +219,10 @@ describe('MechanicalKnobs DOM & Reactive State Suite', () => {
             expect(session.state.ruleOfN).toBe(5.25);
             expect(revertEl.style.display).not.toBe('none');
 
-            // Click revert -> snaps back to 1.75 and hides icon
+            // Click revert -> snaps back to 7 and hides icon
             revertEl.dispatchEvent(new window.Event('click'));
-            expect(session.state.ruleOfN).toBe(1.75);
-            expect(parseFloat(ruleOfNEl.value)).toBe(1.75);
+            expect(session.state.ruleOfN).toBe(7);
+            expect(parseFloat(ruleOfNEl.value)).toBe(7);
             expect(revertEl.style.display).toBe('none');
 
             // Mesh revert resets both meshSize and threadDiaUm back to 355-31
@@ -518,11 +518,30 @@ describe('MechanicalKnobs DOM & Reactive State Suite', () => {
             expect(xml).toContain('<reveal:screenCount>2</reveal:screenCount>');
             expect(xml).toContain('<reveal:plateCount>2</reveal:plateCount>');
 
-            // Verify explicit user deletion on slot 2 STILL renders the dead swatch ("—") for revertability
+            // Verify explicit user deletion on slot 2 STILL renders the dead swatch for revertability
             session._paletteSurgery.markDeleted(2);
             session.emit('previewUpdated', session.proxyEngine.separationState);
             const swatchesAfterDelete = surgeonContainer.querySelectorAll('.surgeon-swatch[data-index]');
             expect(swatchesAfterDelete.length).toBe(3);
+
+            // Verify deleted swatch color is unobstructed (no .surgeon-delete-badge over color block)
+            const deletedSwatch = surgeonContainer.querySelector('.surgeon-swatch[data-index="2"]');
+            expect(deletedSwatch.querySelector('.surgeon-delete-badge')).toBeNull();
+            expect(deletedSwatch.querySelector('.surgeon-pct').textContent).toContain('\u2715');
+
+            // Verify scrollLeft preservation across rebuild
+            const grid = surgeonContainer.querySelector('.surgeon-grid');
+            grid.scrollLeft = 42;
+            session.emit('previewUpdated', session.proxyEngine.separationState);
+            expect(grid.scrollLeft).toBe(42);
+
+            // Verify Palette (N) active ink count header & compact inline revert span (no giant button overlay)
+            const paletteLabel = surgeonContainer.querySelector('.surgeon-palette-row .surgeon-row-label');
+            expect(paletteLabel.textContent).toBe('Palette (2)');
+            expect(deletedSwatch.querySelector('.surgeon-revert')).toBeNull();
+            const revertIcon = deletedSwatch.querySelector('.surgeon-revert-icon');
+            expect(revertIcon).not.toBeNull();
+            expect(revertIcon.classList.contains('visible')).toBe(true);
         });
 
         it('detects active Photoshop selections in PhotoshopBridge.getDocumentInfo()', () => {

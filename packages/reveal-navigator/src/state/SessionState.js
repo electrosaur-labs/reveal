@@ -22,7 +22,7 @@ const MECHANICAL_KNOBS = new Set(CONFIG_CATEGORIES.MECHANICAL);
 const PRODUCTION_KNOBS = new Set(CONFIG_CATEGORIES.PRODUCTION);
 const SESSION_KNOBS = new Set([...PRODUCTION_KNOBS]);
 const MECHANICAL_KNOB_DEFAULTS = KNOB_DEFAULTS.MECHANICAL;
-const PRODUCTION_KNOB_DEFAULTS = { ...KNOB_DEFAULTS.PRODUCTION, ruleOfN: 1.75 };
+const PRODUCTION_KNOB_DEFAULTS = { ...KNOB_DEFAULTS.PRODUCTION, ruleOfN: 7 };
 
 // Parameters that require full re-posterization (slow path).
 const STRUCTURAL_PARAMS = new Set([...CONFIG_CATEGORIES.STRUCTURAL]);
@@ -211,7 +211,11 @@ class SessionState extends EventEmitter {
         this._chameleonConfig = Reveal.generateConfigurationMk2(this.imageDNA);
         this._salamanderConfig = Reveal.generateConfigurationSalamander(this.imageDNA);
 
-        const archetypes = Reveal.ArchetypeLoader.loadArchetypes();
+        const allArchetypes = Reveal.ArchetypeLoader.loadArchetypes();
+        const archetypes = allArchetypes.filter(a => {
+            const cm = a.parameters && a.parameters.colorMode;
+            return cm !== 'bw' && cm !== 'grayscale';
+        });
         const mapper = new Reveal.ArchetypeMapper(archetypes);
         const topMatch = mapper.getBestMatch(this.imageDNA);
 
@@ -280,7 +284,8 @@ class SessionState extends EventEmitter {
                 entry.vocabR2 = q.vocabR2;
                 entry.keptSectors = q.keptSectors;
                 entry.sourceSectors = q.sourceSectors;
-                if (q.rgbPalette) entry.targetColors = q.rgbPalette.length;
+                if (q.activeColorCount != null) entry.targetColors = q.activeColorCount;
+                else if (q.rgbPalette) entry.targetColors = q.rgbPalette.length;
             }
         }
         const eagerSet = this._scoring.selectEagerSet(allScores);
@@ -397,6 +402,10 @@ class SessionState extends EventEmitter {
                 this._rebuildConfigFromState();
                 this._paletteSurgery.reset();
                 this._suggestions.clearForReposterize();
+                this._suggestions.clearGhost();
+                this.state.highlightColorIndex = -1;
+                this.emit('highlightChanged', { colorIndex: -1 });
+                this.emit('paletteReset');
                 this.emit('paletteChanged', { paletteOverrides: this.paletteOverrides });
                 result = await this.proxyEngine.rePosterize(this.currentConfig);
                 this.state.isArchetypeDirty = false;
@@ -443,7 +452,7 @@ class SessionState extends EventEmitter {
             this._snapshotArchetypeState(this.state.activeArchetypeId);
 
             // Preserve physical press screen mesh settings across archetype swaps while keeping
-            // _archetypeDefaults anchored to factory defaults (355, 31, 1.75) and leaving trapSize
+            // _archetypeDefaults anchored to factory defaults (355, 31, 7) and leaving trapSize
             // session-reset behavior untouched.
             const prevMesh = this.state.meshSize;
             const prevThread = this.state.threadDiaUm;
@@ -570,14 +579,6 @@ class SessionState extends EventEmitter {
         const { colorIndices, rgbPalette, width, height } = this.proxyEngine.separationState;
         if (!colorIndices || !rgbPalette) return null;
 
-        // Resolve through the merge graph before comparing. Merges never
-        // touch the proxy's own colorIndices/masks -- updateProxy deliberately
-        // skips re-separation ("plate assignments stay fixed, only the
-        // palette updates") -- so a pixel belonging to a color that's since
-        // been merged into colorIndex still carries its OLD raw index.
-        // Without resolving, solo view for a color that has absorbed
-        // another only ever showed its own original area, never the area
-        // it absorbed.
         const sourceToTarget = new Map();
         for (const [target, sources] of this.mergeHistory) {
             for (const src of sources) sourceToTarget.set(src, target);
@@ -650,13 +651,6 @@ class SessionState extends EventEmitter {
 
         await this.proxyEngine.addColorAndReseparate(labColor);
         this.baselineColorCount = this.proxyEngine._baselineState.palette.length;
-        // trackAddedColor() already surgically appends the new node to the
-        // EXISTING graph (PaletteGraph.addNode) -- do not follow it with
-        // initialize(), which calls reset() and rebuilds the whole graph
-        // from scratch, discarding every prior merge/delete/override (and,
-        // on top of that, re-creating the just-added color as a plain
-        // 'active' baseline node instead of an 'added' one, losing its own
-        // removability too).
         this._paletteSurgery.trackAddedColor(this.baselineColorCount - 1, labColor);
 
         const result = await this.triggerProxyUpdate();
@@ -667,9 +661,6 @@ class SessionState extends EventEmitter {
     async removeAddedColor(colorIndex) {
         if (!this.addedColors.has(colorIndex)) return null;
         this._scoring.cancelScoring();
-        // Same reasoning as addPaletteColor: removeTrackedColor() already
-        // surgically removes the node from the EXISTING graph
-        // (PaletteGraph.removeAddedNode) -- no initialize()/reset() needed.
         this._paletteSurgery.removeTrackedColor(colorIndex);
         const result = await this.proxyEngine.removeColorAndReseparate(colorIndex);
         this.baselineColorCount = this.proxyEngine._baselineState.palette.length;
@@ -1268,9 +1259,6 @@ class SessionState extends EventEmitter {
         }
         if (!skipSurgeryRestore) {
             this._paletteSurgery.restore(cached);
-            // Same reasoning as palette surgery: a replay (applySavedConfig)
-            // wants a clean slate here too, since it replays its own saved
-            // checkedSuggestions separately once the archetype swap settles.
             this._suggestions.checkedSuggestions = (cached.checkedSuggestions || []).map(c => ({ ...c }));
         }
         this.state.isKnobsCustomized = !!this._archetypeDefaults && [...ALL_KNOBS].some(k => this.state[k] !== this._archetypeDefaults[k]);
@@ -1310,6 +1298,8 @@ class SessionState extends EventEmitter {
         if (config.targetColorsSlider !== undefined) this.state.targetColors = config.targetColorsSlider;
         else if (config.targetColors !== undefined) this.state.targetColors = config.targetColors;
         for (const k of ALL_KNOBS) if (k !== 'targetColors' && config[k] !== undefined) this.state[k] = config[k];
+        this.state.colorMode = 'color';
+        config.colorMode = 'color';
         this._archetypeDefaults = {};
         for (const k of ALL_KNOBS) this._archetypeDefaults[k] = this.state[k];
         this.state.isKnobsCustomized = false;
@@ -1318,6 +1308,7 @@ class SessionState extends EventEmitter {
     _rebuildConfigFromState() {
         if (!this.currentConfig) return;
         for (const k of ALL_KNOBS) if (this.state[k] !== undefined) this.currentConfig[k] = this.state[k];
+        this.currentConfig.colorMode = 'color';
         if (this.state.targetColors) this.currentConfig.targetColorsSlider = this.state.targetColors;
     }
 }

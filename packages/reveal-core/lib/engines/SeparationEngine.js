@@ -909,19 +909,66 @@ class SeparationEngine {
      *   mask's current state.
      * @returns {{clustersRemoved: number, pixelsRemoved: number}}
      */
+    /**
+     * Discrete-grid span test at pixel (x, y) given the squared Euclidean
+     * distance-to-background field `sqDist`.
+     *
+     * On an integer pixel grid, a 1x1 dot has sqDist = 1 (distance 1 to its
+     * cardinal background neighbors), and in general a (2k-1)x(2k-1) block and
+     * a (2k)x(2k) block share the same max pixel-center sqDist = k^2 because an
+     * even block's true center sits at a half-integer (x+0.5, y+0.5).
+     *
+     * - For spanPx <= 1: any foreground pixel (sqDist >= 1) qualifies.
+     * - For even integer spanPx = 2k: qualifies iff sqDist > k^2 OR (x, y)
+     *   belongs to a 2x2 quad whose 4 pixels all have sqDist >= k^2. This
+     *   rejects (2k-1)x(2k-1) blocks (including 1x1 specks at spanPx=2 and
+     *   1px hairlines at lineSpan=2) while passing true (2k)x(2k) features.
+     * - For odd or non-integer spanPx: sqDist >= (spanPx / 2)^2 is exact.
+     */
+    static _meetsSpanAtPixel(sqDist, width, height, x, y, spanPx) {
+        const d2 = sqDist[y * width + x];
+        if (spanPx <= 1) return d2 >= 1;
+        const r = spanPx / 2;
+        const r2 = r * r;
+        if (d2 < r2) return false;
+        // Exact integer radius (even integer spanPx = 2k): distinguish (2k)x(2k)
+        // from (2k-1)x(2k-1) via 2x2 quad support when d2 === r2.
+        if (Number.isInteger(r) && d2 === r2) {
+            const hasRight = x + 1 < width;
+            const hasLeft = x > 0;
+            const hasDown = y + 1 < height;
+            const hasUp = y > 0;
+            const row = y * width;
+            if (hasRight && hasDown &&
+                sqDist[row + x + 1] >= r2 &&
+                sqDist[row + width + x] >= r2 &&
+                sqDist[row + width + x + 1] >= r2) return true;
+            if (hasLeft && hasDown &&
+                sqDist[row + x - 1] >= r2 &&
+                sqDist[row + width + x] >= r2 &&
+                sqDist[row + width + x - 1] >= r2) return true;
+            if (hasRight && hasUp &&
+                sqDist[row + x + 1] >= r2 &&
+                sqDist[row - width + x] >= r2 &&
+                sqDist[row - width + x + 1] >= r2) return true;
+            if (hasLeft && hasUp &&
+                sqDist[row + x - 1] >= r2 &&
+                sqDist[row - width + x] >= r2 &&
+                sqDist[row - width + x - 1] >= r2) return true;
+            return false;
+        }
+        return true;
+    }
+
     static _despeckleMaskBySpan(mask, width, height, minSpanPx, precomputedSqDist) {
         if (!(minSpanPx > 1)) return { clustersRemoved: 0, pixelsRemoved: 0 };
 
         const pixelCount = width * height;
         const sqDist = precomputedSqDist || SeparationEngine._squaredDistanceToBackground(mask, width, height);
 
-        const dotRadius = minSpanPx / 2;
-        const dotSqRadius = dotRadius * dotRadius;
-
         // Half the dot diameter is the standard rule of thumb for minimum
         // printable line width vs. minimum printable isolated dot diameter.
-        const lineRadius = Math.max(0.5, minSpanPx / 4);
-        const lineSqRadius = lineRadius * lineRadius;
+        const lineSpanPx = Math.max(1, minSpanPx / 2);
         const minLineLength = minSpanPx * 2;
 
         const visited = new Uint8Array(pixelCount);
@@ -944,11 +991,15 @@ class SeparationEngine {
             while (stackPtr > 0) {
                 const idx = stack[--stackPtr];
                 clusterPixels.push(idx);
-                if (sqDist[idx] >= dotSqRadius) hasDotSpan = true;
-                if (sqDist[idx] >= lineSqRadius) hasLineWidth = true;
-
                 const x = idx % width;
-                const y = Math.floor(idx / width);
+                const y = (idx - x) / width;
+                if (!hasDotSpan && SeparationEngine._meetsSpanAtPixel(sqDist, width, height, x, y, minSpanPx)) {
+                    hasDotSpan = true;
+                }
+                if (!hasLineWidth && SeparationEngine._meetsSpanAtPixel(sqDist, width, height, x, y, lineSpanPx)) {
+                    hasLineWidth = true;
+                }
+
                 if (x < minX) minX = x;
                 if (x > maxX) maxX = x;
                 if (y < minY) minY = y;
@@ -1034,10 +1085,7 @@ class SeparationEngine {
         const pixelCount = width * height;
         const sqDist = precomputedSqDist || SeparationEngine._squaredDistanceToBackground(mask, width, height);
 
-        const dotRadius = minSpanPx / 2;
-        const dotSqRadius = dotRadius * dotRadius;
-        const lineRadius = Math.max(0.5, minSpanPx / 4);
-        const lineSqRadius = lineRadius * lineRadius;
+        const lineSpanPx = Math.max(1, minSpanPx / 2);
         const minLineLength = minSpanPx * 2;
 
         // Max unsupported span: half of minLineLength (2x minSpanPx), i.e.
@@ -1047,11 +1095,11 @@ class SeparationEngine {
         const maxSpanPx = minSpanPx;
 
         // Multi-source BFS seeded from every pixel belonging to a valid
-        // self-supporting spine component in { mask[p] > 0 && sqDist[p] >= lineSqRadius },
-        // where a spine component is self-supporting iff it contains a dot-span
-        // pixel (sqDist >= dotSqRadius) OR its bounding-box diagonal >= minLineLength.
-        // This preserves continuous lineRadius-wide contours/outlines even when
-        // they attach to a dotSqRadius corner/serif/blob, while pruning 1px
+        // self-supporting spine component meeting lineSpanPx, where a spine
+        // component is self-supporting iff it contains a dot-span pixel
+        // (meets minSpanPx) OR its bounding-box diagonal >= minLineLength.
+        // This preserves continuous line-width contours/outlines even when
+        // they attach to a dot-width corner/serif/blob, while pruning 1px
         // filaments (and tiny disconnected pimples at filament tips) beyond maxSpanPx.
         // A pixel never reached (geoDist stays -1) belongs to an anchor-less hairline
         // component — left untouched per the standalone contract.
@@ -1064,7 +1112,10 @@ class SeparationEngine {
         const compMembers = new Uint32Array(pixelCount);
 
         for (let i = 0; i < pixelCount; i++) {
-            if (mask[i] === 0 || spineVisited[i] === 1 || sqDist[i] < lineSqRadius) continue;
+            if (mask[i] === 0 || spineVisited[i] === 1) continue;
+            const ix = i % width;
+            const iy = (i - ix) / width;
+            if (!SeparationEngine._meetsSpanAtPixel(sqDist, width, height, ix, iy, lineSpanPx)) continue;
 
             let stackPtr = 0;
             let memberCount = 0;
@@ -1077,10 +1128,12 @@ class SeparationEngine {
             while (stackPtr > 0) {
                 const p = compStack[--stackPtr];
                 compMembers[memberCount++] = p;
-                if (sqDist[p] >= dotSqRadius) hasDot = true;
 
                 const x = p % width;
                 const y = (p - x) / width;
+                if (!hasDot && SeparationEngine._meetsSpanAtPixel(sqDist, width, height, x, y, minSpanPx)) {
+                    hasDot = true;
+                }
                 if (x < minX) minX = x;
                 if (x > maxX) maxX = x;
                 if (y < minY) minY = y;
@@ -1093,7 +1146,8 @@ class SeparationEngine {
                         const ny = y + dy;
                         if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
                         const np = ny * width + nx;
-                        if (mask[np] > 0 && spineVisited[np] === 0 && sqDist[np] >= lineSqRadius) {
+                        if (mask[np] > 0 && spineVisited[np] === 0 &&
+                            SeparationEngine._meetsSpanAtPixel(sqDist, width, height, nx, ny, lineSpanPx)) {
                             spineVisited[np] = 1;
                             compStack[stackPtr++] = np;
                         }

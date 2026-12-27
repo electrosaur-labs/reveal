@@ -69,14 +69,44 @@
             min-width: 0;
         }
 
-        /* ─── Document Header ─── */
+        /* ─── Document Header (2 clean rows: stats row + controls row) ─── */
         #doc-header {
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            gap: 4px;
+            padding: 4px 0 6px 0;
+            border-bottom: 1px solid #444;
+            flex-shrink: 0;
+        }
+
+        #doc-header-stats-row {
             display: flex;
             align-items: center;
             gap: 6px;
-            padding: 4px 0;
-            border-bottom: 1px solid #444;
+            flex-wrap: nowrap;
+            overflow: hidden;
+            min-height: 20px;
+        }
+
+        #doc-header-stats-row > span {
+            white-space: nowrap;
             flex-shrink: 0;
+        }
+
+        #doc-header-stats-row > #stat-archetype-name {
+            flex-shrink: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+        }
+
+        #doc-header-controls-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+            min-height: 24px;
         }
 
         #doc-name {
@@ -1085,15 +1115,21 @@
         .surgeon-swatch {
             display: flex;
             align-items: center;
-            gap: 3px;
-            padding: 0px 4px;
+            gap: 4px;
+            padding: 2px 5px;
             border: 1px solid transparent;
             border-radius: 3px;
             cursor: pointer;
             position: relative;
             touch-action: none;
             flex-shrink: 0;
-            min-width: 0;
+            width: auto;
+            min-width: 68px;
+            box-sizing: border-box;
+        }
+        .surgeon-swatch.surgeon-add {
+            width: auto;
+            padding: 0 2px;
         }
         .surgeon-swatch:active:not(.surgeon-deleted) {
             opacity: 0.5;
@@ -1109,6 +1145,12 @@
         .surgeon-swatch.surgeon-selected {
             border-color: #4da6ff;
             background: #2d3545;
+        }
+
+        .surgeon-swatch.surgeon-partner-highlight {
+            border-color: #f0a030;
+            background: #3a3322;
+            box-shadow: 0 0 4px rgba(240, 160, 48, 0.55);
         }
 
         .surgeon-swatch.surgeon-editing {
@@ -1161,17 +1203,21 @@
 
         .surgeon-revert {
             display: none;
-            background: #2a2a2a;
-            border: none;
+            position: absolute;
+            right: 2px;
+            top: 50%;
+            transform: translateY(-50%);
+            z-index: 3;
+            background: #222;
+            border: 1px solid #f0a030;
             color: #f0a030;
             font-size: 12px;
             cursor: pointer;
-            padding: 2px;
+            padding: 1px 4px;
             line-height: 1;
             flex-shrink: 0;
-            border-radius: 50%;
-            box-shadow: 0 0 4px rgba(0,0,0,0.5);
-            margin-left: 2px;
+            border-radius: 3px;
+            box-shadow: 0 0 4px rgba(0,0,0,0.75);
         }
 
         .surgeon-revert:hover {
@@ -1210,7 +1256,13 @@
         }
 
         .surgeon-swatch.surgeon-deleted {
-            /* Keep original color visible */
+            border-color: rgba(224, 82, 82, 0.55);
+            background: rgba(224, 82, 82, 0.08);
+        }
+
+        .surgeon-swatch.surgeon-merged {
+            border-color: rgba(240, 160, 48, 0.55);
+            background: rgba(240, 160, 48, 0.08);
         }
 
         .surgeon-swatch.surgeon-pruned {
@@ -1224,22 +1276,274 @@
             border-color: #777;
         }
 
-        .surgeon-delete-badge {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            color: #ff4444;
-            font-size: 16px;
-            font-weight: bold;
-            pointer-events: none;
-            text-shadow: 0 0 2px #000;
-            line-height: 1;
-        }
-
         .surgeon-pct {
             font-size: 10px;
             color: #999;
+            width: 30px;
+            text-align: right;
+            white-space: nowrap;
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+
+        .surgeon-pct.surgeon-pct-deleted {
+            color: #ff6b6b;
+            font-weight: 600;
+        }
+
+        .surgeon-pct.surgeon-pct-merged {
+            color: #f0a030;
+            font-weight: 600;
+        }
+
+        .surgeon-edits-btn {
+            margin-left: auto;
+            margin-right: 4px;
+            padding: 1px 6px;
+            font-size: 10px;
+            font-weight: 600;
+            color: #888;
+            background: #2b2b2b;
+            border: 1px solid #444;
+            border-radius: 3px;
+            cursor: pointer;
+            line-height: 1.4;
+        }
+
+        .surgeon-edits-btn:hover {
+            color: #ddd;
+            border-color: #666;
+        }
+
+        .surgeon-edits-btn.has-edits {
+            color: #f0a030;
+            border-color: rgba(240, 160, 48, 0.6);
+            background: rgba(240, 160, 48, 0.12);
+        }
+
+        /* ─── Linear Palette History Strip & Action Pills ─── */
+        .surgeon-actions {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            flex-shrink: 0;
+            margin-left: auto;
+        }
+
+        .surgeon-pill-btn {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 8px;
+            border-radius: 3px;
+            font-size: 12px;
+            line-height: 1.25;
+            color: #d8d8d8;
+            background: #2f2f2f;
+            border: 1px solid #555;
+            cursor: pointer;
+            white-space: nowrap;
+            user-select: none;
+        }
+
+        .surgeon-pill-btn:hover {
+            border-color: #4da6ff;
+            color: #fff;
+            background: #3a3a3a;
+        }
+
+        .surgeon-pill-btn.active {
+            border-color: #f0a030;
+            color: #fff;
+            background: #3a3322;
+        }
+
+        .surgeon-swatch {
+            flex-shrink: 0 !important;
+            white-space: nowrap !important;
+        }
+
+        .surgeon-revert-icon {
+            display: none;
+            margin-left: 3px;
+            padding: 1px 5px;
+            border-radius: 3px;
+            font-size: 12px;
+            line-height: 1.25;
+            color: #f0a030;
+            background: #2c2c2c;
+            border: 1px solid #665028;
+            cursor: pointer;
+            flex-shrink: 0;
+            user-select: none;
+        }
+        .surgeon-revert-icon.visible {
+            display: inline-block;
+        }
+        .surgeon-revert-icon:hover {
+            color: #fff;
+            border-color: #f0a030;
+            background: #4a3a20;
+        }
+
+        .surgeon-suggested-row {
+            display: flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            overflow-x: auto !important;
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+        }
+
+        .surgeon-suggested-item {
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 5px !important;
+            padding: 2px 5px !important;
+            border-radius: 3px !important;
+            flex-shrink: 0 !important;
+        }
+
+        .surgeon-suggested-swatch {
+            width: 19px !important;
+            height: 19px !important;
+            border-radius: 2px !important;
+            flex-shrink: 0 !important;
+        }
+
+        .surgeon-hist-swatch {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+            border: 1px solid rgba(255,255,255,0.35);
+            flex-shrink: 0;
+        }
+
+        .surgeon-hist-op {
+            font-size: 12px;
+            color: #f0a030;
+            font-weight: 600;
+        }
+
+        .surgeon-hist-op.delete { color: #ff6b6b; }
+        .surgeon-hist-op.add { color: #50c878; }
+
+        .surgeon-suggested-chk {
+            margin: 0 2px 0 0;
+            cursor: pointer;
+        }
+
+        /* Compact single-line carousel cards — never squish when expanded */
+        #carousel {
+            overflow-x: auto !important;
+            flex-wrap: nowrap !important;
+        }
+
+        .card-top-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            width: 100%;
+            margin-bottom: 4px;
+        }
+
+        #carousel .carousel-card {
+            flex: 0 0 auto !important;
+            min-width: 145px !important;
+            min-height: 34px !important;
+            height: auto !important;
+            padding: 5px 8px !important;
+        }
+
+        #carousel .card-name {
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }
+
+        #carousel .card-sort-label {
+            white-space: nowrap !important;
+            flex-shrink: 0 !important;
+        }
+
+        #carousel .card-score-bar {
+            height: 3px !important;
+            width: 100% !important;
+        }
+
+        .surgeon-palette-row {
+            display: flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            width: 100% !important;
+        }
+
+        .surgeon-grid {
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+            overflow-x: auto !important;
+        }
+
+        .surgeon-pill-btn.is-empty {
+            opacity: 0.45;
+            cursor: default;
+        }
+
+        .surgeon-history-chip:hover:not(.current) {
+            border-color: #f0a030;
+            color: #fff;
+            background: #3a3322;
+        }
+
+        .surgeon-history-chip.current {
+            color: #fff;
+            background: #1f4d2e;
+            border-color: #3da35d;
+            cursor: default;
+            font-weight: 600;
+        }
+
+        .surgeon-history-chip.origin {
+            color: #aaa;
+        }
+
+        .surgeon-history-chip.will-rollback {
+            opacity: 0.35;
+            text-decoration: line-through;
+        }
+
+        .surgeon-history-sep {
+            color: #666;
+            font-size: 11px;
+            flex-shrink: 0;
+            user-select: none;
+        }
+
+        .surgeon-substrate {
+            border: 1px dashed #888 !important;
+            opacity: 0.85;
+        }
+
+        .surgeon-pct-substrate {
+            color: #9ec5fe !important;
+            font-style: italic;
+        }
+
+        .substrate-swatch-btn {
+            display: inline-block;
+            width: 22px;
+            height: 16px;
+            border-radius: 3px;
+            border: 1px solid #888;
+            background: #ffffff;
+            margin-left: 8px;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+
+        .substrate-swatch-btn:hover {
+            border-color: #4da6ff;
         }
 
         .surgeon-add { cursor: pointer; opacity: 0.6; }
@@ -1397,66 +1701,63 @@
             color: #888;
         }
 
-        /* ─── Loupe Overlay ─── */
-        #loupe-container {
-            display: none;
-            position: absolute;
-            width: 256px;
-            height: 256px;
-            border-radius: 50%;
-            overflow: hidden;
-            border: 2px solid rgba(77, 166, 255, 0.7);
-            box-shadow: 0 0 12px rgba(0, 0, 0, 0.6);
-            pointer-events: none;
-            z-index: 50;
-        }
-
-        #loupe-img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            image-rendering: pixelated;
-        }
-
-        #loupe-coords {
-            position: absolute;
-            bottom: 4px;
-            left: 50%;
-            transform: translateX(-50%);
-            font-size: 9px;
-            color: #ccc;
-            background: rgba(0, 0, 0, 0.6);
-            padding: 1px 6px;
-            border-radius: 8px;
-            white-space: nowrap;
-        }
-
-        #loupe-erev {
-            position: absolute;
-            top: 4px;
-            left: 50%;
-            transform: translateX(-50%);
-            font-size: 9px;
-            font-family: 'SF Mono', 'Menlo', 'Consolas', monospace;
-            color: #ccc;
-            background: rgba(0, 0, 0, 0.6);
-            padding: 1px 6px;
-            border-radius: 8px;
-            white-space: nowrap;
-            display: none;
-        }
-
-        #proxy-resolution, #loupe-zoom {
+        #proxy-resolution, #preview-zoom, #carousel-filter-select, #carousel-sort-select {
             background: #383838;
             border: 1px solid #555;
-            color: #aaa;
+            color: #ccc;
             padding: 2px 4px;
             border-radius: 3px;
-            font-size: 10px;
-            margin-left: 4px;
+            font-size: 12px;
+            margin-left: 2px;
             cursor: pointer;
         }
-        #proxy-resolution:focus, #loupe-zoom:focus { border-color: #4da6ff; outline: none; }
+        #carousel-filter-select { width: 82px; max-width: 82px; }
+        #carousel-sort-select { width: 84px; max-width: 84px; }
+        #proxy-resolution { width: 72px; max-width: 72px; }
+        #preview-zoom { width: 56px; max-width: 56px; }
+        #proxy-resolution:focus, #preview-zoom:focus, #carousel-filter-select:focus, #carousel-sort-select:focus {
+            border-color: #4da6ff;
+            outline: none;
+        }
+
+        #carousel-sort-dir {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 2px 6px;
+            border-radius: 3px;
+            background: #383838;
+            border: 1px solid #555;
+            color: #ccc;
+            font-size: 12px;
+            cursor: pointer;
+            user-select: none;
+        }
+        #carousel-sort-dir:hover { border-color: #4da6ff; color: #fff; }
+
+        .controls-divider {
+            display: inline-block;
+            width: 1px;
+            height: 14px;
+            background: #555;
+            margin: 0 2px;
+            flex-shrink: 0;
+        }
+
+        /* Enforce 12px minimum readable font size across all Navigator UI elements */
+        body, #doc-header, #palette-surgeon, #knobs-panel, #advanced-panel, #screen-printing-panel,
+        .knob-label, .knob-val, .knob-group-label, .knob-help, .top-action-btn,
+        .surgeon-row-label, .surgeon-pct, .surgeon-suggested-pct,
+        .stat-val, .stat-highlight, .stat-score, #dna-fidelity-text,
+        .card-name, .card-sort-label, select, input, button {
+            font-size: 12px !important;
+        }
+        .stat-archetype-label {
+            font-size: 14px !important;
+        }
+        .surgeon-add-badge, .surgeon-merge-badge, .surgeon-clip-badge {
+            font-size: 10px !important;
+        }
 
         /* ─── Error Overlay ─── */
         #error-overlay {
@@ -1961,39 +2262,57 @@
     <div id="root">
         <!-- Left Panel: Full workflow -->
         <div id="main-panel">
-            <!-- Document Header + Stats -->
+            <!-- Document Header + Stats (2 rows: stats row + controls row) -->
             <div id="doc-header">
-                <span id="stat-archetype-name" class="stat-archetype-label" style="display:none;"></span>
-                <span class="stat-sep" id="stat-sep-colors" style="display:none;">&middot;</span>
-                <span class="stat-val" id="stat-colors" style="display:none;"></span>
-                <span class="stat-sep" id="stat-sep-info" style="display:none;">&middot;</span>
-                <span class="stat-highlight" id="stat-info" style="display:none;"></span>
-                <span class="stat-sep" id="stat-sep-delta" style="display:none;">&middot;</span>
-                <span class="stat-highlight" id="stat-delta" style="display:none;"></span>
-                <span class="stat-sep" id="stat-sep-fidelity" style="display:none;">&middot;</span>
-                <span id="dna-fidelity-text" style="display:none;"></span>
-                <span class="stat-sep" id="stat-sep-score" style="display:none;">&middot;</span>
-                <span class="stat-score" id="stat-score" style="display:none;"></span>
-                <span style="flex:1;"></span>
-                <button id="btn-trap-inspect" class="knob-revert" style="display:none; width:auto; padding:2px 8px; font-size:10px;" title="Overlay trap zones on the preview">Show Traps</button>
-                <span style="display:inline-block; width:12px;"></span>
-                <span id="proxy-resolution-label" style="display:none; color:#888; font-size:10px; margin-left:4px;">Resolution</span>
-                <select id="proxy-resolution" title="Preview resolution (long edge)" style="display:none;">
-                    <option value="1000">1000px</option>
-                    <option value="1500">1500px</option>
-                    <option value="2000">2000px</option>
-                </select>
-                <span style="display:inline-block; width:12px;"></span>
-                <span style="color:#e0e0e0; font-size:10px; display:none;" id="loupe-label">Loupe</span>
-                <select id="loupe-zoom" title="Loupe zoom level" style="display:none;">
-                    <option value="0" selected>None</option>
-                    <option value="1">1:1</option>
-                    <option value="2">1:2</option>
-                    <option value="4">1:4</option>
-                    <option value="8">1:8</option>
-                </select>
-                <button class="knob-help-btn" id="loupe-help-btn" title="Help" style="display:none;">?</button>
-                <span class="knob-help" id="loupe-help-text">Pixel-level magnifier. Hover over the preview to see a 1:1 crop of the posterized output. Shows the exact Lab coordinates and per-pixel ΔE so you can verify separation accuracy at print resolution. Change zoom level to see wider context.</span>
+                <div id="doc-header-stats-row">
+                    <span id="stat-archetype-name" class="stat-archetype-label" style="display:none;"></span>
+                    <span class="stat-sep" id="stat-sep-info" style="display:none;">&middot;</span>
+                    <span class="stat-highlight" id="stat-info" style="display:none;"></span>
+                    <span class="stat-sep" id="stat-sep-delta" style="display:none;">&middot;</span>
+                    <span class="stat-highlight" id="stat-delta" style="display:none;"></span>
+                    <span class="stat-sep" id="stat-sep-fidelity" style="display:none;">&middot;</span>
+                    <span id="dna-fidelity-text" style="display:none;"></span>
+                    <span class="stat-sep" id="stat-sep-score" style="display:none;">&middot;</span>
+                    <span class="stat-score" id="stat-score" style="display:none;"></span>
+                </div>
+                <div id="doc-header-controls-row">
+                    <span id="carousel-filter-label" style="display:none; color:#aaa;">Show</span>
+                    <select id="carousel-filter-select" title="Filter archetypes by style group" style="display:none;">
+                        <option value="top" selected>Top</option>
+                        <option value="natural">Natural</option>
+                        <option value="soft">Soft</option>
+                        <option value="graphic">Graphic</option>
+                        <option value="dramatic">Dramatic</option>
+                        <option value="vibrant">Vibrant</option>
+                        <option value="specialist">Specialist</option>
+                        <option value="all">All</option>
+                    </select>
+                    <span id="carousel-sort-label" style="display:none; color:#aaa;">Sort</span>
+                    <select id="carousel-sort-select" title="Sort archetype cards" style="display:none;">
+                        <option value="score" selected>Score</option>
+                        <option value="info">Retained</option>
+                        <option value="de">&#x0394;E</option>
+                        <option value="dna">DNA</option>
+                        <option value="screens">#Colors</option>
+                    </select>
+                    <span id="carousel-sort-dir" role="button" title="Toggle sort direction" style="display:none;">&#x25B2;</span>
+                    <span style="flex: 1 1 16px;"></span>
+                    <button id="btn-trap-inspect" class="knob-revert" style="display:none; width:auto; padding:2px 8px;" title="Overlay trap zones on the preview">Show Traps</button>
+                    <span id="proxy-resolution-label" style="display:none; color:#aaa;">Res</span>
+                    <select id="proxy-resolution" title="Preview resolution (long edge)" style="display:none;">
+                        <option value="1000">1000px</option>
+                        <option value="1500">1500px</option>
+                        <option value="2000">2000px</option>
+                    </select>
+                    <span id="preview-zoom-label" style="display:none; color:#aaa;">Zoom</span>
+                    <select id="preview-zoom" title="Preview zoom level" style="display:none;">
+                        <option value="fit" selected>Fit</option>
+                        <option value="1">1:1</option>
+                        <option value="2">1:2</option>
+                    </select>
+                    <button class="knob-help-btn" id="header-help-btn" title="Help" style="display:none;">?</button>
+                </div>
+                <span class="knob-help" id="header-help-text"><b>Retained:</b> Estimated percentage of the source image's color vocabulary and boundary edges preserved by this separation (higher = more retained). <b>ΔE:</b> Average perceptual color drift from the original (lower = closer). <b>DNA:</b> How faithfully the separated image keeps the original's contrast, hue, and chroma profile. <b>Match:</b> How closely this archetype fits your image's DNA. <b>Show / Sort:</b> Filter archetypes by style or sort by Score, Retained, ΔE, DNA, or #Colors. <b>Show Traps:</b> Highlights light-under-dark trap overlaps. <b>Res / Zoom:</b> Preview detail and Fit / 1:1 / 1:2 scale.</span>
             </div>
 
             <!-- Preview (maximized) -->
@@ -2010,12 +2329,6 @@
                         <div class="splash-header">PROCESS LOG [v1.0.1]</div>
                         <div class="splash-line" style="color:#888;">AWAITING DOCUMENT...</div>
                     </div>
-                </div>
-                <!-- 1:1 Loupe overlay (hidden until activated) -->
-                <div id="loupe-container">
-                    <img id="loupe-img" />
-                    <span id="loupe-erev"></span>
-                    <span id="loupe-coords"></span>
                 </div>
             </div>
 
@@ -2036,32 +2349,6 @@
                 <div id="carousel-progress-text"></div>
             </div>
 
-            <!-- Carousel Group Filters + Sort (single row) -->
-            <div id="carousel-filter-row">
-                <div id="carousel-filters">
-                    <span class="filter-label">Show</span>
-                    <span class="filter-chip active" data-group="all">All</span>
-                    <span class="filter-chip" data-group="natural">Natural</span>
-                    <span class="filter-chip" data-group="soft">Soft</span>
-                    <span class="filter-chip" data-group="graphic">Graphic</span>
-                    <span class="filter-chip" data-group="dramatic">Dramatic</span>
-                    <span class="filter-chip" data-group="vibrant">Vibrant</span>
-                    <span class="filter-chip" data-group="specialist">Specialist</span>
-                    <button class="knob-help-btn" id="filter-help-btn" title="Help">?</button>
-                </div>
-                <span class="knob-help" id="filter-help-text">Reveal analyzes your image's DNA — luminance, chroma, contrast, entropy — and matches it against 26 built-in archetypes. Each archetype is a separation strategy tuned for a different image character. Groups filter by style: Natural (faithful reproduction), Soft (muted tones), Graphic (bold contrast), Dramatic (deep shadows), Vibrant (saturated color), Specialist (algorithmic variants).</span>
-                <div id="carousel-sort" style="display:none;">
-                    <span class="sort-label">Sort</span>
-                    <span class="sort-chip active" data-sort="score">Score <span class="sort-arrow">&#x25B2;</span></span>
-                    <span class="sort-chip" data-sort="info">Info <span class="sort-arrow"></span></span>
-                    <span class="sort-chip" data-sort="de">&#x0394;E <span class="sort-arrow"></span></span>
-                    <span class="sort-chip" data-sort="dna">DNA <span class="sort-arrow"></span></span>
-                    <span class="sort-chip" data-sort="screens">#Colors <span class="sort-arrow"></span></span>
-                    <button class="knob-help-btn" id="sort-help-btn" title="Help">?</button>
-                </div>
-                <span class="knob-help" id="sort-help-text">Score: composite quality ranking (lower = better match for your image). Info: estimated source color-vocabulary + boundary information retained by the screen partition (higher = more retained; compare Reveal separations on the same image). ΔE: average perceptual color error — how far each pixel drifts from the original. DNA: how well the archetype's parameters match your image's structural fingerprint. #Colors: number of colors the archetype produces.</span>
-            </div>
-
             <!-- Archetype Carousel (horizontal scroll) -->
             <div id="carousel"></div>
         </div>
@@ -2071,7 +2358,6 @@
             <!-- Mechanical Knobs -->
             <div id="knobs-panel" style="display:none;">
                 <div id="knobs-header">
-                    <button id="btn-reread" class="top-action-btn" title="Reread the document from Photoshop">Reread Document</button>
                     <button id="btn-reset-top" class="top-action-btn" title="Reset all knobs and palette edits to archetype defaults">Reset to Defaults</button>
                     <button id="btn-save-config" class="top-action-btn" title="Save the current archetype, knobs, and palette edits to a file">Save Config</button>
                     <button id="btn-load-config" class="top-action-btn" title="Load a saved config and reapply it to this document">Load Config</button>
@@ -2266,12 +2552,12 @@
 
                         <div class="knob-row" style="justify-content: flex-start !important;">
                             <span class="knob-label">Rule of N</span>
-                            <span class="knob-val" id="ruleOfN-val" style="margin-left: 4px;">1.75</span>
+                            <span class="knob-val" id="ruleOfN-val" style="margin-left: 4px;">7.00</span>
                             <button class="knob-revert" id="revert-ruleOfN" title="Revert to default" style="margin-left: auto;">&#x21BA;</button>
                             <button class="knob-help-btn" title="Help" style="margin-left: 0 !important;">?</button>
                         </div>
-                        <sp-slider id="knob-ruleOfN" min="1" max="10" step="0.25" value="1.75" variant="filled"></sp-slider>
-                        <span class="knob-help">Minimum printable dot factor N (openings per dot). Governs halftone clustering scale and despeckle floor. Default 1.75 for crisp serigraphic detail with noise cleanup, 1.00-1.50 for ultra-fine detail, 4.00-7.00 for standard halftone press safety, 8.00-10.00 for heavy ink or rough substrates.</span>
+                        <sp-slider id="knob-ruleOfN" min="1" max="10" step="0.25" value="7" variant="filled"></sp-slider>
+                        <span class="knob-help">Minimum printable dot factor N (openings per dot). Governs halftone clustering scale and despeckle floor. Default 7.00 for reliable press-safe burning and holding, 1.00-3.00 for fine detail on high-mesh screens, 4.00-7.00 for standard halftone press safety, 8.00-10.00 for heavy ink or rough substrates.</span>
 
                         <div class="knob-row" style="justify-content: flex-start !important;">
                             <span class="knob-label">Trap Width</span>
@@ -2309,18 +2595,6 @@
                         <button class="knob-help-btn" title="Help" style="margin-left: 0 !important;">?</button>
                     </div>
                     <span class="knob-help">Standard: Lab median cut with hue gap recovery and generalised highlight rescue across all image sectors. Default for most archetypes. Adaptive: over-quantize then distil to target count via furthest-point sampling. Hue-Aware: Lab median cut with hue gap recovery (legacy). Fast: Lab median cut without hue analysis. Classic: simple RGB median cut. Stencil: luminance-only for single-color work.</span>
-
-                    <div class="knob-row" style="justify-content: flex-start !important;">
-                        <span class="knob-label">Color Mode</span>
-                        <select id="picker-colorMode">
-                            <option value="color">Color</option>
-                            <option value="bw">B/W</option>
-                            <option value="grayscale">Grayscale</option>
-                        </select>
-                        <button class="knob-revert" id="revert-colorMode" style="margin-left: auto;">&#x21BA;</button>
-                        <button class="knob-help-btn" title="Help" style="margin-left: 0 !important;">?</button>
-                    </div>
-                    <span class="knob-help">Color: full chromatic separation. B/W: two-tone black and white only. Grayscale: luminance-only separation across multiple gray levels.</span>
 
                     <div class="knob-row">
                         <span class="knob-label">Substrate Tolerance</span>

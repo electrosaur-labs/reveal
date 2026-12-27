@@ -53,38 +53,39 @@ class PaletteSurgeon {
         this._swatchElements = new Map();
         this._activeScreenCount = 0;
         this._nonDeletedScreenCount = 0;
+        // Dummy stub (static "Click a color to isolate" header row removed to maximize preview height)
+        this._headerText = { textContent: '' };
 
-        // Build DOM
-        this._header = document.createElement('div');
-        this._header.className = 'surgeon-header';
-        const headerText = document.createElement('span');
-        headerText.textContent = 'Click a color to isolate';
-        this._headerText = headerText;
-        this._header.appendChild(headerText);
-
-        // Palette help (? inside header, help text below)
+        // Palette help (? button placed on the single Palette row; sticky-note below)
         this._paletteHelp = this._createHelpBlock(
-            'Your extracted color palette. Click a swatch to isolate that color in the preview. ' +
-            'Ctrl+click opens the color picker for manual editing. Drag one swatch onto another to merge. ' +
-            'The X badge deletes a color and redistributes its pixels to the nearest neighbor.'
+            'Palette (N) or (N+M) shows active inks plus any checked Suggested colors. ' +
+            'Click a swatch to isolate it; Ctrl+click (or double-click) to pick a new color; ' +
+            'drag onto another swatch to merge; Alt+click to delete. ' +
+            'Select any edited/merged/deleted swatch and click \u21BA (or Alt+click) to revert it.'
         );
-        this._header.appendChild(this._paletteHelp.btn);
-        this._container.appendChild(this._header);
-        this._container.appendChild(this._paletteHelp.text);
 
-        // Palette label + grid on same line
+        // Single compact Palette row: Label | Swatches | ?
         this._paletteRow = document.createElement('div');
         this._paletteRow.className = 'surgeon-palette-row';
+
         this._paletteLabel = document.createElement('span');
         this._paletteLabel.className = 'surgeon-row-label';
         this._paletteLabel.textContent = 'Palette';
         this._paletteRow.appendChild(this._paletteLabel);
+
         this._grid = document.createElement('div');
         this._grid.className = 'surgeon-grid';
         this._paletteRow.appendChild(this._grid);
-        this._container.appendChild(this._paletteRow);
 
-        // Suggested colors tray (rendered below the palette grid)
+        // Compact right-side controls on Palette row: ? help
+        this._actionsWrap = document.createElement('div');
+        this._actionsWrap.className = 'surgeon-actions';
+        this._actionsWrap.appendChild(this._paletteHelp.btn);
+        this._paletteRow.appendChild(this._actionsWrap);
+        this._container.appendChild(this._paletteRow);
+        this._container.appendChild(this._paletteHelp.text);
+
+        // Suggested colors tray on its own row below Palette
         this._suggestedTray = document.createElement('div');
         this._suggestedTray.className = 'surgeon-suggested-tray';
         this._suggestedTray.style.display = 'none';
@@ -92,7 +93,7 @@ class PaletteSurgeon {
 
         // Subscribe to state events
         this._session.on('previewUpdated', () => this._rebuild());
-        this._session.on('archetypeChanged', () => {
+        const resetSelection = () => {
             this._state = 'IDLE';
             this._selectedIndex = -1;
             this._editingIndex = -1;
@@ -100,9 +101,22 @@ class PaletteSurgeon {
             this._suggestionViewMode = null;
             this._activeScreenCount = 0;
             this._nonDeletedScreenCount = 0;
+        };
+        this._session.on('paletteReset', resetSelection);
+        this._session.on('archetypeChanged', () => {
+            resetSelection();
             this._session.clearHighlight();
-            this._headerText.textContent = 'Click a color to isolate';
         });
+    }
+
+    _updatePaletteCountLabel() {
+        if (!this._paletteLabel) return;
+        const checkedCount = (this._session._suggestions && this._session._suggestions.checkedSuggestions)
+            ? this._session._suggestions.checkedSuggestions.length
+            : 0;
+        this._paletteLabel.textContent = checkedCount > 0
+            ? `Palette (${this._activeScreenCount}+${checkedCount})`
+            : `Palette (${this._activeScreenCount})`;
     }
 
     _getIdleHeaderText() {
@@ -164,6 +178,7 @@ class PaletteSurgeon {
             }
         }
 
+        const prevScrollLeft = this._grid.scrollLeft;
         this._grid.innerHTML = '';
         this._swatchElements.clear();
         this._activeScreenCount = 0;
@@ -196,7 +211,15 @@ class PaletteSurgeon {
                 if (counts[i] > 0) this._activeScreenCount++;
             }
 
-            const pct = (isDeleted || isMergeSource) ? '\u2014' : ((counts[i] / pixelCount) * 100).toFixed(1) + '%';
+            const mergeTargetIdx = (isDeleted || isMergeSource) ? this._getMergeTargetIndex(i) : -1;
+            let pct;
+            if (isDeleted) {
+                pct = mergeTargetIdx >= 0 ? `\u2715#${mergeTargetIdx + 1}` : '\u2715';
+            } else if (isMergeSource) {
+                pct = mergeTargetIdx >= 0 ? `\u2192#${mergeTargetIdx + 1}` : '\u2192';
+            } else {
+                pct = ((counts[i] / pixelCount) * 100).toFixed(1) + '%';
+            }
 
             // ── Compute swatch color using D50 (matches Photoshop rendering) ──
             // Use Identity Palette so deleted/merged swatches keep their own color
@@ -215,10 +238,10 @@ class PaletteSurgeon {
                 swatch.classList.add('surgeon-editing');
             }
 
-            // ── Color block ──
+            // ── Color block (always unobstructed — no giant X over the ink) ──
             const colorBlock = document.createElement('span');
             colorBlock.className = 'surgeon-color';
-            if (isOverridden) colorBlock.classList.add('surgeon-overridden');
+            if (isOverridden && !isDeleted && !isMergeSource) colorBlock.classList.add('surgeon-overridden');
             colorBlock.style.background = `rgb(${c.r},${c.g},${c.b})`;
             colorBlock.style.display = 'inline-block'; // force visibility
 
@@ -227,13 +250,19 @@ class PaletteSurgeon {
             dot.className = 'surgeon-override-dot';
             if (isOverridden && !isDeleted && !isMergeSource) dot.classList.add('visible');
 
-            // ── Deleted / Merged swatch styling (Alt+click delete or drag-merge) ──
-            if (isDeleted || isMergeSource) {
+            // ── Deleted / Merged swatch styling (subtle border + clear label beside color) ──
+            if (isDeleted) {
                 swatch.classList.add('surgeon-deleted');
-                const xBadge = document.createElement('span');
-                xBadge.className = 'surgeon-delete-badge';
-                xBadge.textContent = '\u2715'; // X
-                colorBlock.appendChild(xBadge);
+                swatch.title = mergeTargetIdx >= 0
+                    ? `#${i + 1} deleted \u2192 merged into #${mergeTargetIdx + 1} (click \u21BA or Alt+click to restore)`
+                    : `#${i + 1} deleted (click \u21BA or Alt+click to restore)`;
+            } else if (isMergeSource) {
+                swatch.classList.add('surgeon-merged');
+                swatch.title = mergeTargetIdx >= 0
+                    ? `#${i + 1} merged into #${mergeTargetIdx + 1} (click \u21BA or Alt+click to restore)`
+                    : `#${i + 1} merged (click \u21BA or Alt+click to restore)`;
+            } else {
+                swatch.title = `#${i + 1} (${pct})`;
             }
 
             // ── Added color badge ("+" on user-added swatches) ──
@@ -261,38 +290,50 @@ class PaletteSurgeon {
             const mergedSources = this._session.mergeHistory.get(i);
             const mergeCount = mergedSources ? mergedSources.size : 0;
             if (mergeCount > 0 && !isDeleted && !isMergeSource) {
+                const srcList = [...mergedSources].sort((a, b) => a - b).map(s => `#${s + 1}`).join(', ');
                 const badge = document.createElement('span');
                 badge.className = 'surgeon-merge-badge';
                 badge.textContent = `+${mergeCount}`;
-                badge.title = `Absorbed ${mergeCount} merged color${mergeCount > 1 ? 's' : ''}`;
+                badge.title = `Absorbed ${srcList}`;
+                swatch.title = `#${i + 1} (${pct}) \u2014 absorbed ${srcList}`;
                 colorBlock.appendChild(badge);
             }
 
-            // ── Percentage label ──
+            // ── Percentage / status label ──
             const label = document.createElement('span');
             label.className = 'surgeon-pct';
+            if (isDeleted) label.classList.add('surgeon-pct-deleted');
+            else if (isMergeSource) label.classList.add('surgeon-pct-merged');
             label.textContent = pct;
 
-            // ── Revert button (visible when selected AND has surgery) ──
-            const revertBtn = document.createElement('button');
-            revertBtn.className = 'surgeon-revert';
-            const isSelected = (this._state === 'SELECTED' && i === this._selectedIndex);
-            if ((isOverridden || isDeleted || isAdded || isMergeSource) && isSelected) {
-                revertBtn.classList.add('visible');
-            }
-            revertBtn.textContent = '\u21BA';
-            revertBtn.title = 'Revert to original color';
-            revertBtn.onclick = (e) => {
-                e.stopPropagation();
-                const idx = parseInt(e.currentTarget.parentElement.dataset.index);
-                logger.log(`[Surgeon] REVERT clicked for index ${idx}`);
-                this._onRevert(idx);
-            };
+            // Mirror swatch tooltip onto child nodes so UXP never displays a stale tooltip from another element
+            colorBlock.title = swatch.title;
+            label.title = swatch.title;
 
             swatch.appendChild(colorBlock);
             swatch.appendChild(dot);
             swatch.appendChild(label);
-            swatch.appendChild(revertBtn);
+
+            // Compact inline revert icon (<span>, never a native <button> so UXP never blows it up over the swatch)
+            const hasSurgery = isOverridden || isDeleted || isAdded || isMergeSource;
+            if (hasSurgery) {
+                const revertIcon = document.createElement('span');
+                revertIcon.className = 'surgeon-revert-icon';
+                const isSelected = (this._state === 'SELECTED' && i === this._selectedIndex);
+                if (isDeleted || isMergeSource || isSelected) {
+                    revertIcon.classList.add('visible');
+                }
+                revertIcon.textContent = '\u21BA';
+                revertIcon.title = isAdded ? 'Remove added color' : 'Revert to original color';
+                revertIcon.addEventListener('pointerdown', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const idx = parseInt(swatch.dataset.index, 10);
+                    logger.log(`[Surgeon] REVERT clicked for index ${idx}`);
+                    this._onRevert(idx);
+                });
+                swatch.appendChild(revertIcon);
+            }
 
             // ── Pointer handlers: drag-to-merge + click + ctrl-click ──
             swatch.addEventListener('pointerdown', (e) => {
@@ -396,6 +437,11 @@ class PaletteSurgeon {
                 }
             });
 
+            // Hover partner highlight: hovering a merged/deleted source highlights its target,
+            // and hovering a merge target highlights all sources absorbed into it.
+            swatch.addEventListener('pointerenter', () => this._highlightMergePartners(i, true));
+            swatch.addEventListener('pointerleave', () => this._highlightMergePartners(i, false));
+
             this._grid.appendChild(swatch);
             this._swatchElements.set(i, swatch);
         }
@@ -412,9 +458,15 @@ class PaletteSurgeon {
             this._grid.appendChild(addBtn);
         }
 
+        // Preserve horizontal scroll position so swatches never jump back to the left
+        this._grid.scrollLeft = prevScrollLeft;
+
+        // Show active ink count (+ checked suggestions) right on the Palette row label
+        this._updatePaletteCountLabel();
+
         this._container.style.display = 'block';
 
-        // Render suggested colors below the palette — hide in monochromatic modes
+        // Render suggested colors below the palette
         if (colorMode === 'bw' || colorMode === 'grayscale') {
             this._suggestedTray.style.display = 'none';
         } else {
@@ -424,6 +476,44 @@ class PaletteSurgeon {
         if (this._state === 'IDLE' && this._selectedSuggestionIdx < 0) {
             this._headerText.textContent = this._getIdleHeaderText();
         }
+    }
+
+    // ─── Merge Partner Lookup & Edits Drawer ────────────────
+
+    _getMergeTargetIndex(sourceIdx) {
+        if (!this._session.mergeHistory) return -1;
+        for (const [targetIdx, sources] of this._session.mergeHistory.entries()) {
+            if (sources && sources.has(sourceIdx)) return targetIdx;
+        }
+        return -1;
+    }
+
+    _highlightMergePartners(idx, active) {
+        const partners = new Set();
+        const target = this._getMergeTargetIndex(idx);
+        if (target >= 0) partners.add(target);
+        const sources = this._session.mergeHistory ? this._session.mergeHistory.get(idx) : null;
+        if (sources) {
+            for (const s of sources) partners.add(s);
+        }
+        for (const pIdx of partners) {
+            const el = this._swatchElements.get(pIdx);
+            if (el) el.classList.toggle('surgeon-partner-highlight', active);
+        }
+    }
+
+    _highlightIndices(indices, active) {
+        for (const idx of indices) {
+            const el = this._swatchElements.get(idx);
+            if (el) el.classList.toggle('surgeon-partner-highlight', active);
+        }
+    }
+
+    _swatchRgb(idx, identityPalette, rgbPalette) {
+        if (identityPalette && identityPalette[idx]) {
+            return Reveal.labToRgbD50(identityPalette[idx]);
+        }
+        return (rgbPalette && rgbPalette[idx]) || { r: 128, g: 128, b: 128 };
     }
 
     // ─── Click ───────────────────────────────────────────────
@@ -588,28 +678,49 @@ class PaletteSurgeon {
             let result = null;
 
             await core.executeAsModal(async () => {
-                // Set the foreground color first
-                await action.batchPlay([{
-                    _obj: "set",
-                    _target: [{ _ref: "color", _property: "foregroundColor" }],
-                    to: {
-                        _obj: "RGBColor",
-                        red: rgb.r, grain: rgb.g, blue: rgb.b
+                // Save original Photoshop foreground color so we never clobber the user's PS swatch
+                const origFg = app.foregroundColor && app.foregroundColor.rgb
+                    ? {
+                        r: Math.round(app.foregroundColor.rgb.red),
+                        g: Math.round(app.foregroundColor.rgb.green),
+                        b: Math.round(app.foregroundColor.rgb.blue)
                     }
-                }], {});
+                    : null;
+                try {
+                    // Set the foreground color first
+                    await action.batchPlay([{
+                        _obj: "set",
+                        _target: [{ _ref: "color", _property: "foregroundColor" }],
+                        to: {
+                            _obj: "RGBColor",
+                            red: rgb.r, grain: rgb.g, blue: rgb.b
+                        }
+                    }], {});
 
-                // Show the picker
-                await action.batchPlay([{
-                    _obj: "showColorPicker"
-                }], {});
+                    // Show the picker
+                    await action.batchPlay([{
+                        _obj: "showColorPicker"
+                    }], {});
 
-                const c = app.foregroundColor;
-                const newR = Math.round(c.rgb.red);
-                const newG = Math.round(c.rgb.green);
-                const newB = Math.round(c.rgb.blue);
+                    const c = app.foregroundColor;
+                    const newR = Math.round(c.rgb.red);
+                    const newG = Math.round(c.rgb.green);
+                    const newB = Math.round(c.rgb.blue);
 
-                if (newR !== rgb.r || newG !== rgb.g || newB !== rgb.b) {
-                    result = { r: newR, g: newG, b: newB };
+                    if (newR !== rgb.r || newG !== rgb.g || newB !== rgb.b) {
+                        result = { r: newR, g: newG, b: newB };
+                    }
+                } finally {
+                    if (origFg) {
+                        await action.batchPlay([{
+                            _obj: "set",
+                            _target: [{ _ref: "color", _property: "foregroundColor" }],
+                            to: {
+                                _obj: "RGBColor",
+                                red: origFg.r, grain: origFg.g, blue: origFg.b
+                            }
+                        }], {});
+                    }
                 }
             }, { commandName: "Pick Swatch Color" });
 
@@ -661,26 +772,46 @@ class PaletteSurgeon {
             const seedR = 128, seedG = 128, seedB = 128;
 
             await core.executeAsModal(async () => {
-                await action.batchPlay([{
-                    _obj: "set",
-                    _target: [{ _ref: "color", _property: "foregroundColor" }],
-                    to: {
-                        _obj: "RGBColor",
-                        red: seedR, grain: seedG, blue: seedB
+                const origFg = app.foregroundColor && app.foregroundColor.rgb
+                    ? {
+                        r: Math.round(app.foregroundColor.rgb.red),
+                        g: Math.round(app.foregroundColor.rgb.green),
+                        b: Math.round(app.foregroundColor.rgb.blue)
                     }
-                }], {});
+                    : null;
+                try {
+                    await action.batchPlay([{
+                        _obj: "set",
+                        _target: [{ _ref: "color", _property: "foregroundColor" }],
+                        to: {
+                            _obj: "RGBColor",
+                            red: seedR, grain: seedG, blue: seedB
+                        }
+                    }], {});
 
-                await action.batchPlay([{
-                    _obj: "showColorPicker"
-                }], {});
+                    await action.batchPlay([{
+                        _obj: "showColorPicker"
+                    }], {});
 
-                const c = app.foregroundColor;
-                const newR = Math.round(c.rgb.red);
-                const newG = Math.round(c.rgb.green);
-                const newB = Math.round(c.rgb.blue);
+                    const c = app.foregroundColor;
+                    const newR = Math.round(c.rgb.red);
+                    const newG = Math.round(c.rgb.green);
+                    const newB = Math.round(c.rgb.blue);
 
-                if (newR !== seedR || newG !== seedG || newB !== seedB) {
-                    result = { r: newR, g: newG, b: newB };
+                    if (newR !== seedR || newG !== seedG || newB !== seedB) {
+                        result = { r: newR, g: newG, b: newB };
+                    }
+                } finally {
+                    if (origFg) {
+                        await action.batchPlay([{
+                            _obj: "set",
+                            _target: [{ _ref: "color", _property: "foregroundColor" }],
+                            to: {
+                                _obj: "RGBColor",
+                                red: origFg.r, grain: origFg.g, blue: origFg.b
+                            }
+                        }], {});
+                    }
                 }
             }, { commandName: "Pick New Color" });
 
@@ -756,8 +887,11 @@ class PaletteSurgeon {
             this._isSuggestionAdded(s) || !this._isTooCloseToCurrentPalette(s)
         );
 
+        this._updatePaletteCountLabel();
+
         if (suggestions.length === 0) {
             this._suggestedTray.style.display = 'none';
+            this._suggestedTray.innerHTML = '';
             return;
         }
 
@@ -771,8 +905,8 @@ class PaletteSurgeon {
 
         const sugHelp = this._createHelpBlock(
             'Colors detected in the image but missing from your palette. ' +
-            'Click once to see the color isolated, click again to see a "what if" preview with it added. ' +
-            'Ctrl+click toggles a checkmark — checked colors are injected into the palette at commit time.'
+            'Click once to isolate, click again for a "what if" preview. ' +
+            'Ctrl+click toggles inclusion in the separation (updates Palette N+M count).'
         );
 
         const row = document.createElement('div');
@@ -781,20 +915,24 @@ class PaletteSurgeon {
         for (let si = 0; si < suggestions.length; si++) {
             const suggestion = suggestions[si];
             const rgb = Reveal.labToRgbD50({ L: suggestion.L, a: suggestion.a, b: suggestion.b });
-            const swatch = document.createElement('div');
-            swatch.className = 'surgeon-suggested-swatch';
-            swatch.style.background = `rgb(${rgb.r},${rgb.g},${rgb.b})`;
-
             const pctMatch = suggestion.reason && suggestion.reason.match(/([\d.]+)%/);
             const pctStr = pctMatch ? pctMatch[1] + '%' : '';
 
             const isAdded = this._isSuggestionAdded(suggestion);
-            if (isAdded) swatch.classList.add('added');
-
             const isSelected = (si === this._selectedSuggestionIdx);
-            if (isSelected) swatch.classList.add('surgeon-selected');
-
             const idx = si;
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'surgeon-suggested-item';
+
+            const swatch = document.createElement('div');
+            swatch.className = 'surgeon-suggested-swatch';
+            swatch.style.background = `rgb(${rgb.r},${rgb.g},${rgb.b})`;
+            swatch.title = pctStr
+                ? `Suggested (${pctStr}) — click to preview, Ctrl+click to ${isAdded ? 'remove' : 'include'}`
+                : `Suggested — click to preview, Ctrl+click to ${isAdded ? 'remove' : 'include'}`;
+            if (isAdded) swatch.classList.add('added');
+            if (isSelected) swatch.classList.add('surgeon-selected');
 
             swatch.addEventListener('pointerdown', (e) => {
                 if (!e.ctrlKey || this._pickerOpen) return;
@@ -802,32 +940,23 @@ class PaletteSurgeon {
                 swatch._ctrlHandled = true;
                 if (isAdded) {
                     this._removeSuggestion(suggestion);
-                    // If this was the one being shown, clear the ghost — otherwise
-                    // the preview keeps showing a color that's no longer checked.
                     if (this._selectedSuggestionIdx === idx) {
                         this._selectedSuggestionIdx = -1;
                         this._suggestionViewMode = null;
                         this._session.clearHighlight();
-                        this._headerText.textContent = 'Click a color to isolate';
                     }
                 } else {
                     this._session.addCheckedSuggestion(suggestion);
-                    // Checking a suggestion only takes effect at commit time
-                    // (it's picked up by the production separation palette) —
-                    // with no live feedback otherwise, it just looks like it
-                    // "didn't work". Show the existing ghost-preview mechanism
-                    // immediately so the checked color's impact is visible now,
-                    // without triggering a real (and disruptive) re-separation.
                     this._selectedSuggestionIdx = idx;
                     this._suggestionViewMode = 'integrated';
                     this._session.setSuggestionGhost({ L: suggestion.L, a: suggestion.a, b: suggestion.b }, 'integrated');
-                    this._headerText.textContent = 'Showing "what if" \u2014 click to deselect';
                 }
                 this._renderSuggestedColors();
             });
 
             swatch.onclick = (e) => {
                 if (swatch._ctrlHandled) { swatch._ctrlHandled = false; return; }
+                e.stopPropagation();
                 if (this._pickerOpen) return;
                 if (this._state === 'SELECTED') {
                     this._state = 'IDLE'; this._selectedIndex = -1;
@@ -837,21 +966,17 @@ class PaletteSurgeon {
                     if (this._suggestionViewMode === 'solo') {
                         this._suggestionViewMode = 'integrated';
                         this._session.setSuggestionGhost({ L: suggestion.L, a: suggestion.a, b: suggestion.b }, 'integrated');
-                        this._headerText.textContent = 'Showing "what if" \u2014 click to deselect';
                     } else {
                         this._selectedSuggestionIdx = -1; this._suggestionViewMode = null;
-                        this._session.clearHighlight(); this._headerText.textContent = 'Click a color to isolate';
+                        this._session.clearHighlight();
                     }
                 } else {
                     this._selectedSuggestionIdx = idx; this._suggestionViewMode = 'solo';
                     this._session.setSuggestionGhost({ L: suggestion.L, a: suggestion.a, b: suggestion.b }, 'solo');
-                    this._headerText.textContent = 'Ctrl+click to mark "must have"';
                 }
                 this._renderSuggestedColors();
             };
 
-            const wrapper = document.createElement('div');
-            wrapper.className = 'surgeon-suggested-item';
             wrapper.appendChild(swatch);
             if (pctStr) {
                 const pctLabel = document.createElement('span');
@@ -879,7 +1004,7 @@ class PaletteSurgeon {
             } else {
                 swatch.classList.remove('surgeon-selected');
             }
-            const revertBtn = swatch.querySelector('.surgeon-revert');
+            const revertBtn = swatch.querySelector('.surgeon-revert-icon');
             if (revertBtn) {
                 const addedColors = this._session.addedColors;
                 const isMergeSource = this._isMergeSource(idx);

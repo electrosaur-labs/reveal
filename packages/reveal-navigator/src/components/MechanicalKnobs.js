@@ -65,7 +65,6 @@ const KNOB_DEFS = [
 
     // Advanced: Engine
     { key: 'engineType',         sliderId: 'picker-engineType',      valId: null,                     revertId: 'revert-engineType',         decimals: 0, unit: ''  },
-    { key: 'colorMode',          sliderId: 'picker-colorMode',       valId: null,                     revertId: 'revert-colorMode',          decimals: 0, unit: ''  },
     { key: 'splitMode',          sliderId: 'picker-splitMode',       valId: null,                     revertId: 'revert-splitMode',          decimals: 0, unit: ''  },
     { key: 'quantizer',          sliderId: 'picker-quantizer',       valId: null,                     revertId: 'revert-quantizer',          decimals: 0, unit: ''  },
     { key: 'distanceMetric',     sliderId: 'picker-distanceMetric',  valId: null,                     revertId: 'revert-distanceMetric',     decimals: 0, unit: ''  },

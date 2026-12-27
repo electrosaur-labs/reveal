@@ -31,7 +31,7 @@ class ArchetypeCarousel {
         this._cards = [];           // Ranked archetype data
         this._activeId = null;      // Currently active archetype
         this._hoveredId = null;
-        this._activeFilter = 'all'; // Current group filter
+        this._activeFilter = 'top'; // Current group filter ('top', style group, or 'all')
         this._activeSort = 'score'; // Current sort axis
         this._sortAscending = true; // Sort direction
         this._eagerSet = null;      // Set of tier-1 archetype IDs (scored eagerly)
@@ -69,60 +69,65 @@ class ArchetypeCarousel {
     }
 
     /**
-     * Initialize filter chip click handlers.
+     * Initialize filter dropdown (moved into top controls row).
      */
     _initFilterChips() {
-        this._filtersContainer = document.getElementById('carousel-filters');
-        if (!this._filtersContainer) return;
-
-        const chips = this._filtersContainer.querySelectorAll('.filter-chip');
-        chips.forEach(chip => {
-            const handler = () => this._setFilter(chip.dataset.group);
-            chip.addEventListener('pointerup', handler);
-            this._chipListeners.push({ element: chip, event: 'pointerup', handler });
-        });
+        this._filterSelect = document.getElementById('carousel-filter-select');
+        if (this._filterSelect) {
+            const handler = (e) => {
+                const group = e.target.value || 'top';
+                if (group !== 'top' && !this._expanded) {
+                    this._expandCarousel({ skipFilterSync: true });
+                }
+                this._setFilter(group, { autoSelectFirst: true });
+            };
+            this._filterSelect.addEventListener('change', handler);
+            this._chipListeners.push({ element: this._filterSelect, event: 'change', handler });
+        }
     }
 
     /**
-     * Initialize sort chip click handlers.
+     * Initialize sort dropdown + direction toggle (moved into top controls row).
      */
     _initSortChips() {
-        this._sortContainer = document.getElementById('carousel-sort');
-        if (!this._sortContainer) return;
+        this._sortSelect = document.getElementById('carousel-sort-select');
+        this._sortDirBtn = document.getElementById('carousel-sort-dir');
 
-        const chips = this._sortContainer.querySelectorAll('.sort-chip');
-        chips.forEach(chip => {
-            const handler = () => {
-                const axis = chip.dataset.sort;
-                if (axis === this._activeSort) {
-                    // Same chip: toggle direction
-                    this._sortAscending = !this._sortAscending;
-                } else {
-                    // New chip: default direction per axis
-                    this._activeSort = axis;
-                    // DNA & Info: higher is better (descending), others: lower is better (ascending)
-                    this._sortAscending = axis !== 'dna' && axis !== 'info';
-                }
+        if (this._sortSelect) {
+            const handler = (e) => {
+                const axis = e.target.value || 'score';
+                this._activeSort = axis;
+                // DNA & Retained: higher is better (descending), others: lower is better (ascending)
+                this._sortAscending = axis !== 'dna' && axis !== 'info';
                 this._applySortChipState();
                 this._sortCards();
             };
-            chip.addEventListener('pointerup', handler);
-            this._chipListeners.push({ element: chip, event: 'pointerup', handler });
-        });
+            this._sortSelect.addEventListener('change', handler);
+            this._chipListeners.push({ element: this._sortSelect, event: 'change', handler });
+        }
+
+        if (this._sortDirBtn) {
+            const dirHandler = () => {
+                this._sortAscending = !this._sortAscending;
+                this._applySortChipState();
+                this._sortCards();
+            };
+            this._sortDirBtn.addEventListener('click', dirHandler);
+            this._chipListeners.push({ element: this._sortDirBtn, event: 'click', handler: dirHandler });
+        }
     }
 
     /**
-     * Update sort chip visual state (active + arrow direction).
+     * Update sort dropdown & direction arrow state.
      */
     _applySortChipState() {
-        if (!this._sortContainer) return;
-        const chips = this._sortContainer.querySelectorAll('.sort-chip');
-        chips.forEach(chip => {
-            const isActive = chip.dataset.sort === this._activeSort;
-            chip.classList.toggle('active', isActive);
-            const arrow = chip.querySelector('.sort-arrow');
-            if (arrow) arrow.textContent = isActive ? (this._sortAscending ? '\u25B2' : '\u25BC') : '';
-        });
+        if (this._sortSelect && this._sortSelect.value !== this._activeSort) {
+            this._sortSelect.value = this._activeSort;
+        }
+        if (this._sortDirBtn) {
+            this._sortDirBtn.textContent = this._sortAscending ? '\u25B2' : '\u25BC';
+            this._sortDirBtn.title = this._sortAscending ? 'Ascending (click to flip)' : 'Descending (click to flip)';
+        }
     }
 
     /**
@@ -159,11 +164,15 @@ class ArchetypeCarousel {
                 aVal = parseFloat(a.dataset.dnaScore) || 0;
                 bVal = parseFloat(b.dataset.dnaScore) || 0;
             } else if (axis === 'info') {
-                aVal = parseFloat(a.dataset.infoRetained) || 0;
-                bVal = parseFloat(b.dataset.infoRetained) || 0;
+                const aRaw = parseFloat(a.dataset.infoRetained);
+                const bRaw = parseFloat(b.dataset.infoRetained);
+                aVal = Number.isFinite(aRaw) ? aRaw : -1;
+                bVal = Number.isFinite(bRaw) ? bRaw : -1;
             } else if (axis === 'screens') {
-                aVal = parseInt(a.dataset.screenCount) || 999;
-                bVal = parseInt(b.dataset.screenCount) || 999;
+                const aRaw = parseInt(a.dataset.screenCount, 10);
+                const bRaw = parseInt(b.dataset.screenCount, 10);
+                aVal = Number.isFinite(aRaw) && aRaw > 0 ? aRaw : 999;
+                bVal = Number.isFinite(bRaw) && bRaw > 0 ? bRaw : 999;
             }
             const primary = asc ? aVal - bVal : bVal - aVal;
             if (primary !== 0) return primary;
@@ -177,6 +186,16 @@ class ArchetypeCarousel {
         let recommendedCount = 0;
         for (let i = 0; i < cards.length; i++) {
             this._container.appendChild(cards[i]);
+
+            // Update card sort label to reflect the active sort axis when helpful
+            const sortLabel = cards[i].querySelector('.card-sort-label');
+            if (sortLabel) {
+                if (axis === 'screens' && cards[i].dataset.screenCount) {
+                    sortLabel.textContent = `${cards[i].dataset.screenCount}c`;
+                } else if (cards[i].dataset.infoRetained) {
+                    sortLabel.textContent = `R:${Math.round(parseFloat(cards[i].dataset.infoRetained))}%`;
+                }
+            }
 
             // Recommended badges only when sorted by score (the composite metric)
             const oldBadge = cards[i].querySelector('.recommended-badge');
@@ -199,24 +218,47 @@ class ArchetypeCarousel {
      * Apply a group filter to the carousel cards.
      * @param {string} group - 'all', 'faithful', 'graphic', or 'dramatic'
      */
-    _setFilter(group) {
+    _setFilter(group, { autoSelectFirst = false } = {}) {
         this._activeFilter = group;
 
-        // Update chip highlight
-        if (this._filtersContainer) {
-            const chips = this._filtersContainer.querySelectorAll('.filter-chip');
-            chips.forEach(chip => {
-                chip.classList.toggle('active', chip.dataset.group === group);
-            });
+        if (this._filterSelect && this._filterSelect.value !== group) {
+            this._filterSelect.value = group;
         }
 
-        // Show/hide cards based on group
-        const cards = this._container.querySelectorAll('.carousel-card');
+        // Show/hide cards based on filter ('top' = tier 1 shortlist, 'all' = everything, else group)
+        const cards = Array.from(this._container.querySelectorAll('.carousel-card'));
+        let activeVisible = false;
+        let firstVisibleId = null;
         cards.forEach(card => {
-            const cardGroup = card.dataset.group;
-            const visible = group === 'all' || cardGroup === group;
+            if (card.classList.contains('carousel-more')) {
+                card.setAttribute('style', group === 'top' ? '' : 'display: none;');
+                return;
+            }
+            const visible = group === 'all'
+                ? true
+                : group === 'top'
+                ? card.dataset.tier === '1'
+                : card.dataset.group === group;
             card.setAttribute('style', visible ? '' : 'display: none;');
+            if (visible) {
+                if (!firstVisibleId) firstVisibleId = card.dataset.id;
+                if (card.dataset.id === this._activeId) activeVisible = true;
+            }
         });
+
+        this._container.scrollLeft = 0;
+
+        // If the currently active archetype is hidden by the new Show filter, select the first visible card
+        if (autoSelectFirst && !activeVisible && firstVisibleId && firstVisibleId !== this._activeId) {
+            const overlay = document.getElementById('processing-overlay');
+            if (overlay) overlay.classList.add('visible');
+            this._session.swapArchetype(firstVisibleId)
+                .then(() => { if (overlay) overlay.classList.remove('visible'); })
+                .catch(err => {
+                    if (overlay) overlay.classList.remove('visible');
+                    logger.error(`[ArchetypeCarousel] Filter auto-select failed: ${err.message}`);
+                });
+        }
     }
 
     /**
@@ -339,8 +381,19 @@ class ArchetypeCarousel {
         const SYNTHETIC_IDS = new Set(['dynamic_interpolator', 'distilled', 'salamander']);
 
         this._container.innerHTML = '';
+        this._container.scrollLeft = 0;
         this._expanded = false;
         this._pendingCards = [];
+        this._activeFilter = 'top';
+        this._activeSort = 'score';
+        this._sortAscending = true;
+        if (this._filterSelect) {
+            this._filterSelect.value = 'top';
+            const topOpt = this._filterSelect.querySelector('option[value="top"]');
+            const tier1Count = eagerSet ? eagerSet.size : orderedScores.length;
+            if (topOpt) topOpt.textContent = `Top ${tier1Count}`;
+        }
+        this._applySortChipState();
 
         // Score-ordered: all archetypes sorted by DNA score descending (no synthetic pinning)
         const orderedScores = scores.slice().sort((a, b) => (b.score || 0) - (a.score || 0));
@@ -377,7 +430,10 @@ class ArchetypeCarousel {
         this._moreBtn = document.createElement('div');
         this._moreBtn.className = 'carousel-card carousel-more';
         this._moreBtn.innerHTML = `<div class="card-name">Show All</div>`;
-        this._moreBtn.addEventListener('pointerup', () => this._expandCarousel());
+        this._moreBtn.addEventListener('pointerup', () => {
+            this._expandCarousel({ skipFilterSync: true });
+            this._setFilter('all');
+        });
         this._container.appendChild(this._moreBtn);
 
         // Hide filter+sort until expanded (only synthetics visible initially)
@@ -392,7 +448,7 @@ class ArchetypeCarousel {
     /**
      * Expand the carousel: replace "More" with all remaining archetype cards.
      */
-    _expandCarousel() {
+    _expandCarousel({ skipFilterSync = false } = {}) {
         if (this._expanded) return;
         this._expanded = true;
 
@@ -407,14 +463,10 @@ class ArchetypeCarousel {
         }
         this._pendingCards = [];
 
-        // Show filter+sort row
-        const filterRow = document.getElementById('carousel-filter-row');
-        if (filterRow) filterRow.setAttribute('style', 'display: flex;');
-        if (this._sortContainer) {
-            this._sortContainer.setAttribute('style', 'display: flex;');
+        if (!skipFilterSync && this._activeFilter === 'top') {
+            this._activeFilter = 'all';
+            if (this._filterSelect) this._filterSelect.value = 'all';
         }
-
-        // Apply current filter and sort
         if (this._activeFilter !== 'all') {
             this._setFilter(this._activeFilter);
         }
@@ -459,19 +511,18 @@ class ArchetypeCarousel {
         card.dataset.hueHtml = hueIndicator;
 
         const sortStr = match.sortScore != null ? Math.round(Math.min(100, Math.max(0, 100 - match.sortScore / 9))) : '';
-        const labelStr = infoStr ? `I:${infoStr}` : sortStr;
+        const labelStr = infoStr ? `R:${infoStr}` : sortStr;
         const secStr = (match.sourceSectors != null && match.sourceSectors > 0)
             ? ` (${match.keptSectors}/${match.sourceSectors} hues)`
             : '';
-        const infoTitle = hasInfo ? `Info ${match.infoRetained.toFixed(1)}%${secStr} \u00b7 ` : '';
+        const infoTitle = hasInfo ? `Retained ${match.infoRetained.toFixed(1)}%${secStr} \u00b7 ` : '';
         card.title = `${infoTitle}\u0394E ${deStr} \u00b7 Edge ${edgeStr} \u00b7 ${colorsStr || '?'} colors \u00b7 DNA ${dnaStr}`;
         card.innerHTML =
-            `<div class="card-name">${archetype.name}</div>` +
-            `<div class="card-score-row">` +
-                `<div class="card-score-bar"><div class="card-score-fill" style="width:${scorePercent}%"></div></div>` +
-                `<span class="card-sort-label" title="Partition Information Retained (Reveal-vs-Reveal)">${labelStr}</span>` +
+            `<div class="card-top-row">` +
+                `<div class="card-name">${archetype.name}</div>` +
+                `<span class="card-sort-label" title="Retained partition information">${labelStr}</span>` +
             `</div>` +
-            `<div class="card-hue">${hueIndicator}</div>`;
+            `<div class="card-score-bar"><div class="card-score-fill" style="width:${scorePercent}%"></div></div>`;
 
         // Store description for tooltip
         const description = archetype.description || '';
@@ -575,11 +626,11 @@ class ArchetypeCarousel {
         if (scoreFill && inverted != null) {
             scoreFill.style.width = inverted + '%';
         }
-        // Show Info Retained on the card label when available, else fallback to inverted sort score
+        // Show Retained % on the card label when available, else fallback to inverted sort score
         const sortLabel = card.querySelector('.card-sort-label');
         if (sortLabel) {
             if (infoRetained != null) {
-                sortLabel.textContent = `I:${Math.round(infoRetained)}%`;
+                sortLabel.textContent = `R:${Math.round(infoRetained)}%`;
             } else if (inverted != null) {
                 sortLabel.textContent = Math.round(inverted);
             }
@@ -588,7 +639,7 @@ class ArchetypeCarousel {
         const secStr = (sourceSectors != null && sourceSectors > 0)
             ? ` (${keptSectors}/${sourceSectors} hues)`
             : '';
-        const infoPrefix = infoRetained != null ? `Info ${infoRetained.toFixed(1)}%${secStr} \u00b7 ` : '';
+        const infoPrefix = infoRetained != null ? `Retained ${infoRetained.toFixed(1)}%${secStr} \u00b7 ` : '';
         card.title = `${infoPrefix}\u0394E ${de} \u00b7 Edge ${edgeStr} \u00b7 ${colorsStr || '?'} colors`;
     }
 
@@ -628,35 +679,12 @@ class ArchetypeCarousel {
                     const ir = data.infoRetained.infoRetained;
                     card.dataset.infoRetained = ir.toFixed(1);
                     const sortLabel = card.querySelector('.card-sort-label');
-                    if (sortLabel) sortLabel.textContent = `I:${Math.round(ir)}%`;
+                    if (sortLabel && this._activeSort !== 'screens') sortLabel.textContent = `R:${Math.round(ir)}%`;
                 }
 
                 const rgbPalette = this._getActiveRgbPalette();
                 if (!rgbPalette || rgbPalette.length === 0) return;
-
-                // Remove hue indicator
-                const hueRow = card.querySelector('.card-hue');
-                if (hueRow) hueRow.remove();
-
-                // Create or update swatch row
-                let swatchRow = card.querySelector('.card-swatches');
-                if (!swatchRow) {
-                    swatchRow = document.createElement('div');
-                    swatchRow.className = 'card-swatches';
-                    card.appendChild(swatchRow);
-                }
-                swatchRow.innerHTML = rgbPalette.map(c =>
-                    `<span class="card-swatch" style="background:rgb(${c.r},${c.g},${c.b})"></span>`
-                ).join('');
-
-            } else if (!card.querySelector('.card-swatches') && !card.classList.contains('synthetic')) {
-                // Non-active, non-synthetic: restore hue indicator if missing
-                if (!card.querySelector('.card-hue')) {
-                    const hueDiv = document.createElement('div');
-                    hueDiv.className = 'card-hue';
-                    hueDiv.innerHTML = card.dataset.hueHtml || '';
-                    card.appendChild(hueDiv);
-                }
+                card.dataset.screenCount = rgbPalette.length;
             }
         });
     }
@@ -682,6 +710,15 @@ class ArchetypeCarousel {
             dot.textContent = '\u2022';
             nameEl.appendChild(dot);
         }
+    }
+
+    /**
+     * Return the archetype ID of the first card currently in the carousel.
+     * @returns {string|null}
+     */
+    getFirstCardId() {
+        const first = this._container.querySelector('.carousel-card:not(.carousel-more)');
+        return first ? (first.dataset.id || null) : null;
     }
 
     /**
