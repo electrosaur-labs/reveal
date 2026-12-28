@@ -37,10 +37,10 @@ function makeGradientLab16(width, height) {
 
 const PALETTE = [{ L: 0, a: 0, b: 0 }, { L: 100, a: 0, b: 0 }];
 
-// meshCount=525, dpi=300 -> maxLPI = 525/7 = 75 -> scale = round(300/75) = 4
+// meshCount=525, dpi=300 -> floorPx = 4 -> 2x isolated-dot Macro-Cell scale = 8
 const MESH_COUNT = 525;
 const DPI = 300;
-const EXPECTED_SCALE = 4;
+const EXPECTED_SCALE = 8;
 
 function assertBlockUniform(colorIndices, width, height, scale) {
     for (let by = 0; by * scale < height; by++) {

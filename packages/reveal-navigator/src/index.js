@@ -446,7 +446,7 @@ function initPlugin() {
                 const hudPanel = document.getElementById('hud-panel');
                 if (hudPanel) hudPanel.style.display = '';
                 const surgeonEl = document.getElementById('palette-surgeon');
-                if (surgeonEl) surgeonEl.style.display = '';
+                if (surgeonEl) surgeonEl.style.display = 'block';
                 const carouselElShow = document.getElementById('carousel');
                 if (carouselElShow) carouselElShow.style.display = '';
                 for (const id of ['carousel-filter-label', 'carousel-sort-label']) {

@@ -253,17 +253,23 @@ class SessionState extends EventEmitter {
 
         this._scoring.initialize(this.proxyEngine, this.imageDNA, this._chameleonConfig, this._salamanderConfig);
 
-        const chameleonQuality = await this.proxyEngine.getPaletteWithQuality(this._chameleonConfig, this.getMechanicalKnobs());
+        const baseKnobs = this.getMechanicalKnobs();
+        const knobsFor = (cfg) => ({
+            ...baseKnobs,
+            minVolume: cfg.minVolume !== undefined ? cfg.minVolume : baseKnobs.minVolume
+        });
+
+        const chameleonQuality = await this.proxyEngine.getPaletteWithQuality(this._chameleonConfig, knobsFor(this._chameleonConfig));
         this._scoring.setArchetypeDeltaE('dynamic_interpolator', chameleonQuality.meanDeltaE);
         this._scoring.setArchetypeInfo('dynamic_interpolator', chameleonQuality);
 
         const distilledConfig = Reveal.generateConfigurationDistilled(this.imageDNA);
-        const distilledQuality = await this.proxyEngine.getPaletteWithQuality(distilledConfig, this.getMechanicalKnobs());
+        const distilledQuality = await this.proxyEngine.getPaletteWithQuality(distilledConfig, knobsFor(distilledConfig));
         this._scoring.setArchetypeDeltaE('distilled', distilledQuality.meanDeltaE);
         this._scoring.setArchetypeInfo('distilled', distilledQuality);
 
         const salamanderConfig = Reveal.generateConfigurationSalamander(this.imageDNA);
-        const salamanderQuality = await this.proxyEngine.getPaletteWithQuality(salamanderConfig, this.getMechanicalKnobs());
+        const salamanderQuality = await this.proxyEngine.getPaletteWithQuality(salamanderConfig, knobsFor(salamanderConfig));
         this._scoring.setArchetypeDeltaE('salamander', salamanderQuality.meanDeltaE);
         this._scoring.setArchetypeInfo('salamander', salamanderQuality);
 

@@ -505,7 +505,9 @@ class MechanicalKnobs {
 
         if (orphanCount === 0) return;
 
-        // Seed BFS queue with non-orphan pixels adjacent to at least one orphan
+        // Seed BFS queue with non-orphan pixels 4-adjacent (edge-sharing) to at
+        // least one orphan. Using 4-connectivity ensures healed pixels always attach
+        // by a full edge to a surviving region and never spawn detached 1px diagonal islands.
         const queue = new Uint32Array(pixelCount);
         let head = 0;
         let tail = 0;
@@ -514,39 +516,38 @@ class MechanicalKnobs {
             if (isOrphan[i]) continue;
             const x = i % width;
             const y = (i - x) / width;
-            let adjacent = false;
-            for (let dy = -1; dy <= 1 && !adjacent; dy++) {
-                for (let dx = -1; dx <= 1 && !adjacent; dx++) {
-                    if (dx === 0 && dy === 0) continue;
-                    const nx = x + dx, ny = y + dy;
-                    if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-                        if (isOrphan[ny * width + nx]) adjacent = true;
-                    }
-                }
+            if (
+                (x > 0 && isOrphan[i - 1]) ||
+                (x < width - 1 && isOrphan[i + 1]) ||
+                (y > 0 && isOrphan[i - width]) ||
+                (y < height - 1 && isOrphan[i + width])
+            ) {
+                queue[tail++] = i;
             }
-            if (adjacent) queue[tail++] = i;
         }
 
-        // BFS: spread non-orphan colors into orphan gaps
+        // BFS: spread non-orphan colors across shared edges into orphan gaps
         while (head < tail) {
             const i = queue[head++];
             const ci = colorIndices[i];
             const x = i % width;
             const y = (i - x) / width;
 
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    if (dx === 0 && dy === 0) continue;
-                    const nx = x + dx, ny = y + dy;
-                    if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-                    const ni = ny * width + nx;
-                    if (isOrphan[ni]) {
-                        colorIndices[ni] = ci;
-                        masks[ci][ni] = 255;
-                        isOrphan[ni] = 0;
-                        queue[tail++] = ni;
-                    }
-                }
+            if (x > 0 && isOrphan[i - 1]) {
+                const ni = i - 1;
+                colorIndices[ni] = ci; masks[ci][ni] = 255; isOrphan[ni] = 0; queue[tail++] = ni;
+            }
+            if (x < width - 1 && isOrphan[i + 1]) {
+                const ni = i + 1;
+                colorIndices[ni] = ci; masks[ci][ni] = 255; isOrphan[ni] = 0; queue[tail++] = ni;
+            }
+            if (y > 0 && isOrphan[i - width]) {
+                const ni = i - width;
+                colorIndices[ni] = ci; masks[ci][ni] = 255; isOrphan[ni] = 0; queue[tail++] = ni;
+            }
+            if (y < height - 1 && isOrphan[i + width]) {
+                const ni = i + width;
+                colorIndices[ni] = ci; masks[ci][ni] = 255; isOrphan[ni] = 0; queue[tail++] = ni;
             }
         }
     }

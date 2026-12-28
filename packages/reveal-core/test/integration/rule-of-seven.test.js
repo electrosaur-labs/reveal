@@ -71,17 +71,18 @@ function findRuleOfSevenViolations(mask, width, height, requiredSpan) {
         while (sp > 0) {
             const idx = stack[--sp];
             const x = idx % width, y = (idx / width) | 0;
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    if (dx === 0 && dy === 0) continue;
-                    const nx = x + dx, ny = y + dy;
-                    if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-                    const nIdx = ny * width + nx;
-                    if (mask[nIdx] !== 0 && componentId[nIdx] === -1) {
-                        componentId[nIdx] = id;
-                        stack[sp++] = nIdx;
-                    }
-                }
+            // 4-connectivity (edge-sharing only, matching physical stencil openings)
+            if (x > 0 && mask[idx - 1] !== 0 && componentId[idx - 1] === -1) {
+                componentId[idx - 1] = id; stack[sp++] = idx - 1;
+            }
+            if (x < width - 1 && mask[idx + 1] !== 0 && componentId[idx + 1] === -1) {
+                componentId[idx + 1] = id; stack[sp++] = idx + 1;
+            }
+            if (y > 0 && mask[idx - width] !== 0 && componentId[idx - width] === -1) {
+                componentId[idx - width] = id; stack[sp++] = idx - width;
+            }
+            if (y < height - 1 && mask[idx + width] !== 0 && componentId[idx + width] === -1) {
+                componentId[idx + width] = id; stack[sp++] = idx + width;
             }
         }
     }

@@ -112,16 +112,14 @@ class SeparationEngine {
         const threadDiaUm = options.threadDiaUm || 0;
         const distanceConfig = normalizeDistanceConfig(options);
 
-        // Calculate LPI-aware scale factor (Rule of N, default N=7).
-        // MUST use the exact same rounding as MechanicalKnobs' despeckle floor
-        // (MeshPhysics.minDotPx, which rounds UP) — if this used a different
-        // rounding (e.g. nearest), Macro-Cells could be built 1px smaller than
-        // the despeckle floor and get immediately eaten by enforceMeshRuleOfSeven,
-        // destroying legitimate dithered texture on every dithered patch.
+        // Calculate LPI-aware Macro-Cell scale matching the 2x isolated-dot floor
+        // in MechanicalKnobs.enforceMeshRuleOfSeven so every dither dot is built
+        // big enough to survive Rule-of-N enforcement and stay open across 20-30 pulls.
         // If no meshCount provided, scale = 1 (no clustering).
         let scale = 1;
         if (meshCount) {
-            scale = minDotPx(meshCount, dpi, ruleOfN, threadDiaUm);
+            const floorPx = minDotPx(meshCount, dpi, ruleOfN, threadDiaUm);
+            scale = floorPx > 1 ? floorPx * 2 : floorPx;
         }
 
         // If no width/height or ditherType is 'none', use fast nearest-neighbor
@@ -1005,18 +1003,24 @@ class SeparationEngine {
                 if (y < minY) minY = y;
                 if (y > maxY) maxY = y;
 
-                for (let dy = -1; dy <= 1; dy++) {
-                    for (let dx = -1; dx <= 1; dx++) {
-                        if (dx === 0 && dy === 0) continue;
-                        const nx = x + dx;
-                        const ny = y + dy;
-                        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-                        const nIdx = ny * width + nx;
-                        if (mask[nIdx] > 0 && visited[nIdx] === 0) {
-                            stack[stackPtr++] = nIdx;
-                            visited[nIdx] = 1;
-                        }
-                    }
+                // 4-connectivity (edge-sharing only): two openings kissing only at a
+                // diagonal corner share zero ink bridge on a physical stencil and must
+                // not fuse into a single component.
+                if (x > 0) {
+                    const nIdx = idx - 1;
+                    if (mask[nIdx] > 0 && visited[nIdx] === 0) { stack[stackPtr++] = nIdx; visited[nIdx] = 1; }
+                }
+                if (x < width - 1) {
+                    const nIdx = idx + 1;
+                    if (mask[nIdx] > 0 && visited[nIdx] === 0) { stack[stackPtr++] = nIdx; visited[nIdx] = 1; }
+                }
+                if (y > 0) {
+                    const nIdx = idx - width;
+                    if (mask[nIdx] > 0 && visited[nIdx] === 0) { stack[stackPtr++] = nIdx; visited[nIdx] = 1; }
+                }
+                if (y < height - 1) {
+                    const nIdx = idx + width;
+                    if (mask[nIdx] > 0 && visited[nIdx] === 0) { stack[stackPtr++] = nIdx; visited[nIdx] = 1; }
                 }
             }
 

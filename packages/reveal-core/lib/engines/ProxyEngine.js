@@ -78,6 +78,8 @@ class ProxyEngine {
     constructor() {
         this.proxyBuffer = null;        // 512px 16-bit LAB buffer (may be bilaterally filtered)
         this._rawProxyBuffer = null;    // 512px unfiltered stride-3 buffer — canonical source for re-filtering
+        this._filteredProxyBuffer = null; // cached 'auto' (r=3) bilateral-filtered proxy buffer
+        this._heavyProxyBuffer = null;    // cached 'heavy' (r=5) bilateral-filtered proxy buffer
         this._proxyPreprocessingIntensity = null; // intensity applied to current proxyBuffer
         this.separationState = null;    // Cached palette + indices + masks (may be mutated by knobs)
         this._baselineState = null;     // Clean snapshot from last posterize (never mutated by knobs)
@@ -125,6 +127,8 @@ class ProxyEngine {
         // preprocessingIntensity changes (e.g. 'auto' Chameleon → 'off' golden_hour)
         // take effect immediately without requiring a full re-ingest.
         this._rawProxyBuffer = rawBuffer;
+        this._filteredProxyBuffer = null;
+        this._heavyProxyBuffer = null;
 
         // 2. Bilateral filter preprocessing — applied to a COPY so _rawProxyBuffer stays clean.
         await _progress('Filtering image…', 67);
@@ -136,6 +140,8 @@ class ProxyEngine {
             const isHeavy = preprocessingIntensity === 'heavy';
             const radius = isHeavy ? 5 : 3;
             BilateralFilter.applyBilateralFilterLab(proxyBuffer, proxyW, proxyH, radius, 5000);
+            if (isHeavy) this._heavyProxyBuffer = proxyBuffer;
+            else this._filteredProxyBuffer = proxyBuffer;
         } else {
             proxyBuffer = rawBuffer; // no filtering — use raw directly (same reference is fine)
         }
@@ -237,15 +243,7 @@ class ProxyEngine {
             : 'auto'; // undefined → 'auto' (matches initializeProxy default)
         const newIntensity = rawIntensity === 'none' ? 'off' : rawIntensity;
         if (newIntensity !== this._proxyPreprocessingIntensity && this._rawProxyBuffer) {
-            if (newIntensity !== 'off') {
-                const buf = new Uint16Array(this._rawProxyBuffer); // copy raw, then filter
-                const isHeavy = newIntensity === 'heavy';
-                const radius = isHeavy ? 5 : 3;
-                BilateralFilter.applyBilateralFilterLab(buf, proxyW, proxyH, radius, 5000);
-                this.proxyBuffer = buf;
-            } else {
-                this.proxyBuffer = this._rawProxyBuffer; // use raw (no filter)
-            }
+            this.proxyBuffer = this._bufferForConfig({ preprocessingIntensity: newIntensity });
             this._proxyPreprocessingIntensity = newIntensity;
         }
 
@@ -519,15 +517,14 @@ class ProxyEngine {
         );
         const colorIndices = result.assignments;
 
-        // Apply minVolume so ΔE matches the live post-knob state.
-        // minVolume remaps pixels from weak colors → biggest ΔE impact.
-        // speckleRescue/shadowClamp operate on masks (minor ΔE effect, skip here).
-        if (knobs && knobs.minVolume != null && knobs.minVolume > 0) {
-            const target = config.targetColors || 0;
-            const maxColors = target > 0 ? target + 2 : 0;
+        // Apply minVolume + maxColors ceiling so ΔE and color-aware R match live post-knob state.
+        const target = config.targetColors || 0;
+        const maxColors = target > 0 ? target + 2 : 0;
+        const minVol = (knobs && knobs.minVolume != null) ? knobs.minVolume : 0;
+        if (minVol > 0 || maxColors > 0) {
             MechanicalKnobs.applyMinVolume(
                 colorIndices, result.paletteLab, pixelCount,
-                knobs.minVolume, { maxColors }
+                minVol, { maxColors }
             );
         }
 
@@ -738,11 +735,30 @@ class ProxyEngine {
      * @private
      */
     _bufferForConfig(config) {
-        const intensity = config.preprocessingIntensity;
-        if ((intensity === 'off' || intensity === 'none') && this._rawProxyBuffer) {
-            return this._rawProxyBuffer;
+        const raw = this._rawProxyBuffer;
+        if (!raw) return this.proxyBuffer;
+        const intensity = config.preprocessingIntensity !== undefined
+            ? config.preprocessingIntensity
+            : 'auto';
+        if (intensity === 'off' || intensity === 'none') {
+            return raw;
         }
-        return this.proxyBuffer;
+        const proxyW = this.separationState.width;
+        const proxyH = this.separationState.height;
+        if (intensity === 'heavy') {
+            if (!this._heavyProxyBuffer) {
+                const buf = new Uint16Array(raw);
+                BilateralFilter.applyBilateralFilterLab(buf, proxyW, proxyH, 5, 5000);
+                this._heavyProxyBuffer = buf;
+            }
+            return this._heavyProxyBuffer;
+        }
+        if (!this._filteredProxyBuffer) {
+            const buf = new Uint16Array(raw);
+            BilateralFilter.applyBilateralFilterLab(buf, proxyW, proxyH, 3, 5000);
+            this._filteredProxyBuffer = buf;
+        }
+        return this._filteredProxyBuffer;
     }
 
     /**

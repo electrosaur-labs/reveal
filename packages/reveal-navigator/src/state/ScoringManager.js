@@ -231,7 +231,13 @@ class ScoringManager extends EventEmitter {
                     ? Reveal.generateConfigurationSalamander(this._imageDNA)
                     : Reveal.generateConfiguration(this._imageDNA, { manualArchetypeId: match.id });
 
-                const quality = await this._proxyEngine.getPaletteWithQuality(config, knobs);
+                const archKnobs = {
+                    ...knobs,
+                    minVolume: config.minVolume !== undefined
+                        ? config.minVolume
+                        : (knobs && knobs.minVolume != null ? knobs.minVolume : 0)
+                };
+                const quality = await this._proxyEngine.getPaletteWithQuality(config, archKnobs);
                 const deltaE = quality.meanDeltaE;
                 const colors = quality.activeColorCount != null
                     ? quality.activeColorCount

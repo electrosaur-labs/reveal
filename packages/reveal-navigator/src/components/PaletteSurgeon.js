@@ -44,6 +44,10 @@ class PaletteSurgeon {
         this._dragOverIndex = -1;
         this._dragShiftKey = false;
         this._dragAltKey = false;
+        this._dragClientX = 0;
+        this._dragClientY = 0;
+        this._dragScrollSpeed = 0;
+        this._dragScrollTimer = null;
 
         // Currently selected suggested swatch index (within filtered list), -1 = none
         this._selectedSuggestionIdx = -1;
@@ -356,23 +360,40 @@ class PaletteSurgeon {
                 // Dead swatches: allow click (select → revert) but no drag
                 // B/W mode: No merging allowed (strict 2-color)
                 const isDead = this._isDeadSwatch(idx);
-                if (!isDead && colorMode !== 'bw') {
-                    swatch.setPointerCapture(e.pointerId);
-                    this._dragSourceIndex = idx;
-                    this._dragStartX = e.clientX;
-                    this._dragStartY = e.clientY;
-                    this._isDragging = false;
-                    this._dragOverIndex = -1;
-                } else {
-                    this._dragSourceIndex = idx;
-                    this._isDragging = false;
-                }
+                const canDrag = !isDead && colorMode !== 'bw';
+                this._dragSourceIndex = idx;
+                this._dragStartX = e.clientX;
+                this._dragStartY = e.clientY;
+                this._dragClientX = e.clientX;
+                this._dragClientY = e.clientY;
+                this._isDragging = false;
+                this._dragOverIndex = -1;
                 this._dragShiftKey = e.shiftKey;
                 this._dragAltKey = e.altKey;
 
+                // Track drag on document (not the swatch) so scrolling the source
+                // swatch out of view never drops pointermove in UXP.
+                const onMove = (ev) => {
+                    if (!canDrag || this._dragSourceIndex < 0) return;
+
+                    this._dragClientX = ev.clientX;
+                    this._dragClientY = ev.clientY;
+
+                    const dx = ev.clientX - this._dragStartX;
+                    const dy = ev.clientY - this._dragStartY;
+                    if (dx * dx + dy * dy >= 25) this._isDragging = true;
+
+                    if (this._isDragging) {
+                        this._updateDragAutoScroll(ev.clientX);
+                        this._updateDragHoverTarget(ev.clientX, ev.clientY);
+                    }
+                };
+
                 // One-shot pointerup on document (proven to fire in UXP)
                 const onUp = (ev) => {
+                    document.removeEventListener('pointermove', onMove);
                     document.removeEventListener('pointerup', onUp);
+                    this._stopDragAutoScroll();
 
                     const wasDragging = this._isDragging;
                     const source = this._dragSourceIndex;
@@ -383,8 +404,11 @@ class PaletteSurgeon {
                         if (tgtEl) tgtEl.classList.remove('surgeon-merge-target');
                     }
 
-                    // Find target via ev.target (works in UXP; elementFromPoint doesn't)
+                    // Resolve drop target via bounding-rect hit-test first, then ev.target fallback
                     let targetIdx = this._dragOverIndex;
+                    if (targetIdx < 0 && wasDragging) {
+                        targetIdx = this._hitTestSwatch(ev.clientX, ev.clientY);
+                    }
                     if (targetIdx < 0) {
                         const hitSwatch = ev.target ? ev.target.closest('.surgeon-swatch[data-index]') : null;
                         targetIdx = hitSwatch ? parseInt(hitSwatch.dataset.index) : -1;
@@ -405,36 +429,8 @@ class PaletteSurgeon {
                         this._onSwatchClick(source, this._dragShiftKey, this._dragAltKey);
                     }
                 };
+                if (canDrag) document.addEventListener('pointermove', onMove);
                 document.addEventListener('pointerup', onUp);
-            });
-
-            // ── pointermove: setPointerCapture routes events here during drag ──
-            swatch.addEventListener('pointermove', (e) => {
-                if (this._dragSourceIndex < 0) return;
-
-                const dx = e.clientX - this._dragStartX;
-                const dy = e.clientY - this._dragStartY;
-                if (dx * dx + dy * dy >= 25) this._isDragging = true;
-
-                // Hit-test via bounding rects (UXP lacks elementFromPoint)
-                const overIdx = this._hitTestSwatch(e.clientX, e.clientY);
-
-                if (overIdx !== this._dragOverIndex) {
-                    const prevIdx = this._dragOverIndex;
-                    this._dragOverIndex = overIdx;
-                    // Defer class changes — UXP may skip repaints during pointer capture
-                    setTimeout(() => {
-                        if (prevIdx >= 0) {
-                            const prev = this._swatchElements.get(prevIdx);
-                            if (prev) prev.classList.remove('surgeon-merge-target');
-                        }
-                        if (overIdx >= 0 && overIdx !== this._dragSourceIndex &&
-                            !this._session.deletedColors.has(overIdx)) {
-                            const el = this._swatchElements.get(overIdx);
-                            if (el) el.classList.add('surgeon-merge-target');
-                        }
-                    }, 0);
-                }
             });
 
             // Hover partner highlight: hovering a merged/deleted source highlights its target,
@@ -479,6 +475,69 @@ class PaletteSurgeon {
 
         if (this._state === 'IDLE' && this._selectedSuggestionIdx < 0) {
             this._headerText.textContent = this._getIdleHeaderText();
+        }
+    }
+
+    // ─── Drag Auto-Scroll & Hover Target ────────────────────
+
+    _updateDragHoverTarget(clientX, clientY) {
+        // Hit-test via bounding rects (UXP lacks elementFromPoint)
+        const overIdx = this._hitTestSwatch(clientX, clientY);
+        if (overIdx === this._dragOverIndex) return;
+
+        const prevIdx = this._dragOverIndex;
+        this._dragOverIndex = overIdx;
+        // Defer class changes — UXP may skip repaints during pointer capture
+        setTimeout(() => {
+            if (prevIdx >= 0) {
+                const prev = this._swatchElements.get(prevIdx);
+                if (prev) prev.classList.remove('surgeon-merge-target');
+            }
+            if (overIdx >= 0 && overIdx !== this._dragSourceIndex &&
+                !this._session.deletedColors.has(overIdx)) {
+                const el = this._swatchElements.get(overIdx);
+                if (el) el.classList.add('surgeon-merge-target');
+            }
+        }, 0);
+    }
+
+    _updateDragAutoScroll(clientX) {
+        if (!this._grid) return;
+        const rect = this._grid.getBoundingClientRect();
+        const EDGE_PX = 28;
+        let speed = 0;
+
+        if (clientX >= rect.right - EDGE_PX) {
+            const overshoot = Math.max(0, clientX - (rect.right - EDGE_PX));
+            speed = Math.min(16, 5 + overshoot * 0.25);
+        } else if (clientX <= rect.left + EDGE_PX) {
+            const overshoot = Math.max(0, (rect.left + EDGE_PX) - clientX);
+            speed = -Math.min(16, 5 + overshoot * 0.25);
+        }
+
+        this._dragScrollSpeed = speed;
+        if (speed !== 0 && !this._dragScrollTimer) {
+            this._dragScrollTimer = setInterval(() => {
+                if (this._dragSourceIndex < 0 || !this._isDragging || this._dragScrollSpeed === 0) {
+                    this._stopDragAutoScroll();
+                    return;
+                }
+                const prev = this._grid.scrollLeft;
+                this._grid.scrollLeft += this._dragScrollSpeed;
+                if (this._grid.scrollLeft !== prev) {
+                    this._updateDragHoverTarget(this._dragClientX, this._dragClientY);
+                }
+            }, 16);
+        } else if (speed === 0 && this._dragScrollTimer) {
+            this._stopDragAutoScroll();
+        }
+    }
+
+    _stopDragAutoScroll() {
+        this._dragScrollSpeed = 0;
+        if (this._dragScrollTimer) {
+            clearInterval(this._dragScrollTimer);
+            this._dragScrollTimer = null;
         }
     }
 
