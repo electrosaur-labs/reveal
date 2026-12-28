@@ -129,8 +129,9 @@ class ProxyEngine {
         // 2. Bilateral filter preprocessing — applied to a COPY so _rawProxyBuffer stays clean.
         await _progress('Filtering image…', 67);
         const preprocessingIntensity = initialConfig.preprocessingIntensity || 'auto';
+        const skipFilter = preprocessingIntensity === 'off' || preprocessingIntensity === 'none';
         let proxyBuffer;
-        if (preprocessingIntensity !== 'off') {
+        if (!skipFilter) {
             proxyBuffer = new Uint16Array(rawBuffer); // copy — never mutate the raw source
             const isHeavy = preprocessingIntensity === 'heavy';
             const radius = isHeavy ? 5 : 3;
@@ -138,7 +139,7 @@ class ProxyEngine {
         } else {
             proxyBuffer = rawBuffer; // no filtering — use raw directly (same reference is fine)
         }
-        this._proxyPreprocessingIntensity = preprocessingIntensity;
+        this._proxyPreprocessingIntensity = skipFilter ? 'off' : preprocessingIntensity;
 
         this.proxyBuffer = proxyBuffer;
         this._originalRGBA = null;  // Invalidate cached original preview
@@ -231,9 +232,10 @@ class ProxyEngine {
         // Chameleon uses 'auto' (bilateral filter applied); golden_hour and similar use 'off'
         // (raw pixels). Without this, an 'off' archetype runs on Chameleon's filtered buffer,
         // causing ~9% chroma reduction (bilateral averaging compresses extreme chroma).
-        const newIntensity = config.preprocessingIntensity !== undefined
+        const rawIntensity = config.preprocessingIntensity !== undefined
             ? config.preprocessingIntensity
             : 'auto'; // undefined → 'auto' (matches initializeProxy default)
+        const newIntensity = rawIntensity === 'none' ? 'off' : rawIntensity;
         if (newIntensity !== this._proxyPreprocessingIntensity && this._rawProxyBuffer) {
             if (newIntensity !== 'off') {
                 const buf = new Uint16Array(this._rawProxyBuffer); // copy raw, then filter
@@ -533,17 +535,14 @@ class ProxyEngine {
             this.proxyBuffer, colorIndices, result.paletteLab, pixelCount
         );
 
-        // Structural fidelity: what fraction of major color boundaries survive
+        // Structural fidelity: measure once against the raw (unfiltered) proxy buffer
         const rawSourceBuf = this._rawProxyBuffer || this.proxyBuffer;
         const edgeResult = RevelationError.edgeSurvival16(
-            this.proxyBuffer, colorIndices, proxyW, proxyH
+            rawSourceBuf, colorIndices, proxyW, proxyH
         );
-        const rawEdgeResult = rawSourceBuf === this.proxyBuffer
-            ? edgeResult
-            : RevelationError.edgeSurvival16(rawSourceBuf, colorIndices, proxyW, proxyH);
         const infoResult = RevelationError.informationRetained16(
             rawSourceBuf, colorIndices, result.paletteLab.length, proxyW, proxyH,
-            { edgeSurvival: rawEdgeResult.edgeSurvival }
+            { edgeSurvival: edgeResult.edgeSurvival, paletteLab: result.paletteLab }
         );
 
         // Count active (non-zero pixel) colors after minVolume so carousel #Colors sort matches live swatches
@@ -740,7 +739,7 @@ class ProxyEngine {
      */
     _bufferForConfig(config) {
         const intensity = config.preprocessingIntensity;
-        if (intensity === 'off' && this._rawProxyBuffer) {
+        if ((intensity === 'off' || intensity === 'none') && this._rawProxyBuffer) {
             return this._rawProxyBuffer;
         }
         return this.proxyBuffer;

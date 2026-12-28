@@ -464,7 +464,11 @@ class PaletteSurgeon {
         // Show active ink count (+ checked suggestions) right on the Palette row label
         this._updatePaletteCountLabel();
 
-        this._container.style.display = 'block';
+        // Only reveal container once initial load splash has hidden
+        const placeholder = document.getElementById('preview-placeholder');
+        if (!placeholder || placeholder.style.display === 'none') {
+            this._container.style.display = 'block';
+        }
 
         // Render suggested colors below the palette
         if (colorMode === 'bw' || colorMode === 'grayscale') {

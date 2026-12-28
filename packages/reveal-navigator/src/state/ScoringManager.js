@@ -127,29 +127,16 @@ class ScoringManager extends EventEmitter {
     // ─── Tier Selection ──────────────────────────────────────
 
     /**
-     * Select the curated shortlist: 3 pseudo-archetypes + top 3 regular archetypes
-     * by DNA score. Gives 6 cards max in the collapsed view.
+     * Select all archetypes for eager scoring (no DNA gatekeeping).
+     * After color-aware R scoring completes, the carousel displays the Top 6
+     * winners in the collapsed view and keeps all remaining archetypes pre-scored
+     * behind "Show All".
      *
-     * @param {Array} scores - DNA-ranked score array (descending by score)
-     * @returns {Set<string>} IDs to show in carousel and eager-score
+     * @param {Array} scores - Archetype score array
+     * @returns {Set<string>} All archetype IDs to eager-score
      */
     selectEagerSet(scores) {
-        const SYNTHETIC_IDS = new Set(['dynamic_interpolator', 'distilled', 'salamander']);
-        const eager = new Set();
-
-        // All 3 pseudo-archetypes
-        for (const s of scores) {
-            if (SYNTHETIC_IDS.has(s.id)) eager.add(s.id);
-        }
-
-        // Top 3 regular archetypes by DNA score
-        let regularCount = 0;
-        for (const s of scores) {
-            if (SYNTHETIC_IDS.has(s.id)) continue;
-            eager.add(s.id);
-            if (++regularCount >= 3) break;
-        }
-
+        const eager = new Set(scores.map(s => s.id));
         this._eagerSet = eager;
         return eager;
     }
@@ -157,15 +144,22 @@ class ScoringManager extends EventEmitter {
     // ─── Sort Score ──────────────────────────────────────────
 
     /**
-     * Compute sort score: structural fidelity loss + screen count penalty.
-     * Lower = better.
+     * Compute sort score: lower = better.
+     * When color-aware Retained % (infoRetained) is available, ranks directly by
+     * `100 - infoRetained` (no >8 screen penalty). Falls back to structural loss
+     * + screen penalty when infoRetained is unavailable.
      *
      * @param {number} meanDeltaE
      * @param {number} targetColors
      * @param {number} [edgeSurvival] - 0-1
+     * @param {number} [infoRetained] - 0-100 color-aware Retained %
      * @returns {number}
      */
-    computeSortScore(meanDeltaE, targetColors, edgeSurvival) {
+    computeSortScore(meanDeltaE, targetColors, edgeSurvival, infoRetained) {
+        if (infoRetained != null && Number.isFinite(infoRetained)) {
+            return Math.max(0, 100 - infoRetained);
+        }
+
         const structuralLoss = edgeSurvival != null
             ? (1 - edgeSurvival) * 50
             : meanDeltaE;
@@ -257,7 +251,7 @@ class ScoringManager extends EventEmitter {
                 match.vocabR2 = quality.vocabR2;
                 match.keptSectors = quality.keptSectors;
                 match.sourceSectors = quality.sourceSectors;
-                match.sortScore = this.computeSortScore(deltaE, colors, edgeSurvival);
+                match.sortScore = this.computeSortScore(deltaE, colors, edgeSurvival, quality.infoRetained);
                 this._archetypeDeltaE.set(match.id, deltaE);
                 if (quality.infoRetained != null) {
                     this._archetypeInfo.set(match.id, {

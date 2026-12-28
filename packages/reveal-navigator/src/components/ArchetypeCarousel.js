@@ -12,6 +12,8 @@
 const Reveal = require("@electrosaur-labs/core");
 const logger = require('@electrosaur-labs/core').logger;
 
+const TOP_SHORTLIST_SIZE = 6;
+
 // Sector → approximate hue for visual indicator
 const SECTOR_HUES = {
     red: 0, orange: 30, yellow: 60, chartreuse: 90,
@@ -134,8 +136,8 @@ class ArchetypeCarousel {
      * Sort cards in the DOM by the active sort axis.
      */
     _sortCards() {
-        // Only sort non-pinned cards in the main carousel
-        const cards = Array.from(this._container.querySelectorAll('.carousel-card'));
+        // Only sort archetype cards (keep "Show All" pinned at the end)
+        const cards = Array.from(this._container.querySelectorAll('.carousel-card:not(.carousel-more)'));
         if (cards.length === 0) return;
 
         const axis = this._activeSort;
@@ -209,6 +211,11 @@ class ArchetypeCarousel {
                 }
             }
 
+        }
+
+        // Keep "Show All" button at the end of the strip when present
+        if (this._moreBtn && this._moreBtn.parentNode === this._container) {
+            this._container.appendChild(this._moreBtn);
         }
 
         this._scrollToActive();
@@ -380,6 +387,9 @@ class ArchetypeCarousel {
 
         const SYNTHETIC_IDS = new Set(['dynamic_interpolator', 'distilled', 'salamander']);
 
+        // Score-ordered: all archetypes sorted by DNA score descending (no synthetic pinning)
+        const orderedScores = scores.slice().sort((a, b) => (b.score || 0) - (a.score || 0));
+
         this._container.innerHTML = '';
         this._container.scrollLeft = 0;
         this._expanded = false;
@@ -390,13 +400,10 @@ class ArchetypeCarousel {
         if (this._filterSelect) {
             this._filterSelect.value = 'top';
             const topOpt = this._filterSelect.querySelector('option[value="top"]');
-            const tier1Count = eagerSet ? eagerSet.size : orderedScores.length;
-            if (topOpt) topOpt.textContent = `Top ${tier1Count}`;
+            const topCount = Math.min(TOP_SHORTLIST_SIZE, orderedScores.length);
+            if (topOpt) topOpt.textContent = `Top ${topCount}`;
         }
         this._applySortChipState();
-
-        // Score-ordered: all archetypes sorted by DNA score descending (no synthetic pinning)
-        const orderedScores = scores.slice().sort((a, b) => (b.score || 0) - (a.score || 0));
 
         for (let i = 0; i < orderedScores.length; i++) {
             const match = orderedScores[i];
@@ -487,18 +494,20 @@ class ArchetypeCarousel {
         card.dataset.id = match.id;
         card.dataset.group = isSynthetic ? 'specialist' : (archetype.group || 'all');
 
-        // Score bar — inverted sortScore (bigger = better, 0-100) when available, else DNA
+        // Score bar — Retained % (0-100) when available, else inverted sortScore or DNA
         const hasSort = match.sortScore != null;
         const hasEdge = match.edgeSurvival != null;
         const hasDE = match.meanDeltaE != null;
         const hasScore = match.score != null;
-        const scorePercent = hasSort
-            ? Math.min(100, Math.max(0, 100 - match.sortScore / 9))
+        const hasInfo = match.infoRetained != null;
+        const scorePercent = hasInfo
+            ? Math.min(100, Math.max(0, match.infoRetained))
+            : hasSort
+            ? Math.min(100, Math.max(0, 100 - match.sortScore))
             : hasScore ? Math.min(100, Math.max(0, match.score)) : 0;
 
         const deStr = hasDE ? match.meanDeltaE.toFixed(1) : '-';
         const edgeStr = hasEdge ? (match.edgeSurvival * 100).toFixed(0) + '%' : '-';
-        const hasInfo = match.infoRetained != null;
         const infoStr = hasInfo ? Math.round(match.infoRetained) + '%' : '';
         const colorsStr = match.targetColors ? `${match.targetColors}c` : '';
         const dnaStr = match.score != null ? match.score.toFixed(0) + '%' : '';
@@ -622,17 +631,21 @@ class ArchetypeCarousel {
         if (infoRetained != null) card.dataset.infoRetained = infoRetained.toFixed(1);
         if (targetColors != null) card.dataset.screenCount = targetColors;
         const scoreFill = card.querySelector('.card-score-fill');
-        const inverted = sortScore != null ? Math.min(100, Math.max(0, 100 - sortScore / 9)) : null;
-        if (scoreFill && inverted != null) {
-            scoreFill.style.width = inverted + '%';
+        const fillPct = infoRetained != null
+            ? Math.min(100, Math.max(0, infoRetained))
+            : sortScore != null
+            ? Math.min(100, Math.max(0, 100 - sortScore))
+            : null;
+        if (scoreFill && fillPct != null) {
+            scoreFill.style.width = fillPct + '%';
         }
         // Show Retained % on the card label when available, else fallback to inverted sort score
         const sortLabel = card.querySelector('.card-sort-label');
         if (sortLabel) {
             if (infoRetained != null) {
                 sortLabel.textContent = `R:${Math.round(infoRetained)}%`;
-            } else if (inverted != null) {
-                sortLabel.textContent = Math.round(inverted);
+            } else if (fillPct != null) {
+                sortLabel.textContent = Math.round(fillPct);
             }
         }
         // Update tooltip with full details
@@ -723,13 +736,33 @@ class ArchetypeCarousel {
 
     /**
      * Re-sort carousel cards after scoring completes.
-     * Switches to score sort (the composite metric) and re-sorts.
+     * Switches to score sort (color-aware R), keeps the Top 6 winners as tier 1,
+     * and stashes ranks 7+ behind "Show All" when collapsed.
      */
     sortByDisplayedDeltaE() {
         this._activeSort = 'score';
         this._sortAscending = true;
         this._applySortChipState();
         this._sortCards();
+
+        // Assign tier 1 to Top 6 winners; move ranks 7+ out of collapsed strip
+        const cards = Array.from(this._container.querySelectorAll('.carousel-card:not(.carousel-more)'));
+        for (let i = 0; i < cards.length; i++) {
+            const isTop = i < TOP_SHORTLIST_SIZE;
+            cards[i].dataset.tier = isTop ? '1' : '2';
+            if (!isTop && !this._expanded) {
+                cards[i].remove();
+                this._pendingCards.push(cards[i]);
+            }
+        }
+        if (this._filterSelect) {
+            const topOpt = this._filterSelect.querySelector('option[value="top"]');
+            const topCount = Math.min(TOP_SHORTLIST_SIZE, cards.length);
+            if (topOpt && topCount > 0) topOpt.textContent = `Top ${topCount}`;
+        }
+        if (this._activeFilter === 'top') {
+            this._setFilter('top');
+        }
     }
 
     _scrollToActive() {

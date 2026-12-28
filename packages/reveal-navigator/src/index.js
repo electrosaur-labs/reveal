@@ -442,9 +442,13 @@ function initPlugin() {
                 // Show finalize button
                 const finalizeRow = document.getElementById('finalize-row');
                 if (finalizeRow) finalizeRow.style.display = '';
-                // Show right panel and header controls
+                // Show right panel, palette surgeon, carousel, and header controls
                 const hudPanel = document.getElementById('hud-panel');
                 if (hudPanel) hudPanel.style.display = '';
+                const surgeonEl = document.getElementById('palette-surgeon');
+                if (surgeonEl) surgeonEl.style.display = '';
+                const carouselElShow = document.getElementById('carousel');
+                if (carouselElShow) carouselElShow.style.display = '';
                 for (const id of ['carousel-filter-label', 'carousel-sort-label']) {
                     const el = document.getElementById(id);
                     if (el) el.style.display = 'inline';
@@ -1153,6 +1157,9 @@ function _showProgress(label, percent) {
 
         let html = '<div class="splash-header">REVEAL CORE PROCESS LOG [v1.0.1]</div>';
 
+        // Progress bar at top of process log so it is always visible
+        html += '<div class="splash-bar"><div class="splash-bar-fill" style="width:' + pct + '%"></div></div>';
+
         // Completed phases with [OK]
         for (let i = 0; i < _completedPhases.length; i++) {
             html += '<div class="splash-line">' +
@@ -1163,9 +1170,6 @@ function _showProgress(label, percent) {
         html += '<div class="splash-line">' +
             shortLabel.toUpperCase() + ': <span class="splash-active">[IN PROGRESS...]</span>' +
             '<span class="splash-active-text" style="display:none">' + shortLabel.toUpperCase() + '</span></div>';
-
-        // Progress bar
-        html += '<div class="splash-bar"><div class="splash-bar-fill" style="width:' + pct + '%"></div></div>';
 
         // Date
         const now = new Date();
@@ -1430,9 +1434,16 @@ function _clearUI() {
         if (progress) progress.textContent = 'Loading\u2026';
     }
 
-    // Clear carousel cards
+    // Hide palette surgeon (preserve its internal DOM built by PaletteSurgeon) and clear+hide carousel
+    const surgeonEl = document.getElementById('palette-surgeon');
+    if (surgeonEl) {
+        surgeonEl.style.display = 'none';
+    }
     const carouselEl = document.getElementById('carousel');
-    if (carouselEl) carouselEl.innerHTML = '';
+    if (carouselEl) {
+        carouselEl.innerHTML = '';
+        carouselEl.style.display = 'none';
+    }
 
     // Hide inline stats in header
     _showHeaderStats(false);

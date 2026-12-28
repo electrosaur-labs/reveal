@@ -286,6 +286,9 @@ class SessionState extends EventEmitter {
                 entry.sourceSectors = q.sourceSectors;
                 if (q.activeColorCount != null) entry.targetColors = q.activeColorCount;
                 else if (q.rgbPalette) entry.targetColors = q.rgbPalette.length;
+                entry.sortScore = this._scoring.computeSortScore(
+                    entry.meanDeltaE, entry.targetColors, entry.edgeSurvival, entry.infoRetained
+                );
             }
         }
         const eagerSet = this._scoring.selectEagerSet(allScores);
@@ -1218,7 +1221,8 @@ class SessionState extends EventEmitter {
         }
 
         return Reveal.RevelationError.informationRetained16(
-            rawBuf, indices, sep.palette.length, sep.width, sep.height
+            rawBuf, indices, sep.palette.length, sep.width, sep.height,
+            { paletteLab: sep.palette }
         );
     }
 

@@ -107,13 +107,12 @@ describe('selectEagerSet', () => {
         expect(eager.has('salamander')).toBe(true);
     });
 
-    it('includes top-1 per group', () => {
+    it('selects all archetypes for eager scoring (no DNA gatekeeping)', () => {
         const sm = createScoring();
         const scores = sm.getAllArchetypeScores();
         const eager = sm.selectEagerSet(scores);
 
-        // Should have the 3 pseudo-archetypes (eager set is pseudo-only)
-        expect(eager.size).toBeGreaterThanOrEqual(3);
+        expect(eager.size).toBe(scores.length);
     });
 
     it('stores eager set on the instance', () => {
@@ -128,7 +127,13 @@ describe('selectEagerSet', () => {
 // ─── computeSortScore ────────────────────────────────────
 
 describe('computeSortScore', () => {
-    it('returns edge survival loss when edgeSurvival is provided', () => {
+    it('ranks directly by 100 - infoRetained when color-aware R is provided (no >8 screen penalty)', () => {
+        const sm = new ScoringManager();
+        expect(sm.computeSortScore(12.0, 11, 0.4, 78.2)).toBeCloseTo(21.8);
+        expect(sm.computeSortScore(5.0, 6, 0.9, 78.2)).toBeCloseTo(21.8);
+    });
+
+    it('returns edge survival loss when infoRetained is omitted and edgeSurvival is provided', () => {
         const sm = new ScoringManager();
         // 70% survival → (1-0.7)*50 = 15, 0 excess screens
         expect(sm.computeSortScore(5.0, 7, 0.7)).toBeCloseTo(15.0);

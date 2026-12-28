@@ -22,6 +22,8 @@ const {
     preparePaletteChroma,
     normalizeDistanceConfig,
     // 16-bit functions
+    cie76SquaredInline16,
+    cie76WeightedSquaredInline16,
     cie94SquaredInline16,
     preparePaletteChroma16,
     LAB16_AB_NEUTRAL
@@ -572,6 +574,28 @@ describe('LabDistance', () => {
             // The absolute values differ due to 16-bit scaling
             expect(dist16).toBeGreaterThan(0);
             expect(perceptualDist).toBeGreaterThan(0);
+        });
+
+        it('treats 10 Lab units of ΔL equally to 10 Lab units of Δa/Δb in 16-bit CIE76 and CIE94', () => {
+            const base = labTo16(60, 0, 0);
+            const shiftL = labTo16(70, 0, 0); // ΔL = +10
+            const shiftA = labTo16(60, 10, 0); // Δa = +10
+
+            const dL_76 = cie76SquaredInline16(base.L, base.a, base.b, shiftL.L, shiftL.a, shiftL.b);
+            const dA_76 = cie76SquaredInline16(base.L, base.a, base.b, shiftA.L, shiftA.a, shiftA.b);
+            expect(dL_76 / dA_76).toBeCloseTo(1.0, 2);
+
+            const dL_w = cie76WeightedSquaredInline16(base.L, base.a, base.b, shiftL.L, shiftL.a, shiftL.b);
+            const dA_w = cie76WeightedSquaredInline16(base.L, base.a, base.b, shiftA.L, shiftA.a, shiftA.b);
+            expect(dL_w / dA_w).toBeCloseTo(1.0, 2);
+
+            // Regression: mid-tone blue sky (50, 0, -35) must be closer to white (100, 0, 0) than to pink (41.8, 70.4, 3.8)
+            const sky = labTo16(50, 0, -35);
+            const wht = labTo16(100, 0, 0);
+            const pnk = labTo16(41.8, 70.4, 3.8);
+            const dSkyWht = cie76WeightedSquaredInline16(sky.L, sky.a, sky.b, wht.L, wht.a, wht.b);
+            const dSkyPnk = cie76WeightedSquaredInline16(sky.L, sky.a, sky.b, pnk.L, pnk.a, pnk.b);
+            expect(dSkyWht).toBeLessThan(dSkyPnk);
         });
     });
 

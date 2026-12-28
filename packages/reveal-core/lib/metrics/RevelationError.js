@@ -300,23 +300,25 @@ const RevelationError = {
     },
 
     /**
-     * Estimate palette-invariant Partition Information Retained (0-100%) from
-     * 16-bit Lab source pixels + screen partition indices, weighted equally
-     * across active chromatic hue sectors.
+     * Estimate Partition Information Retained (0-100%) from 16-bit Lab source pixels
+     * + screen partition indices, weighted equally across active chromatic hue sectors.
      *
-     * Designed ONLY to compare one Reveal separation against another on the same
-     * source image, without penalizing intentional artistic ink styling (e.g.
-     * Minkler chroma boost or Palette Surgeon swatch overrides):
+     * When `options.paletteLab` is provided (color-aware mode, default for Navigator):
      *   1. vocabR2 (45%): Sector-equalized explained 3D CIELAB variance R² = SSB/SST
      *      across 4×4×4 Lab cells weighted by log2(1 + n_c) and normalized so each
-     *      active source hue sector (C* >= 20, >= 0.15% area) + 1 neutral bucket
+     *      active source hue sector (C* >= 18, >= 0.12% area) + 1 neutral bucket
      *      carries equal weight 1 / (S_src + 1).
-     *   2. sectorRetention (30%): Fraction of active source chromatic sectors whose
-     *      true screen conditional mean E[X | Z = k] preserves hue (within ±18° of
-     *      sector center) and >= 65% of the sector's source chroma (immune to
-     *      C* = 12-16 concrete walls masquerading as chromatic sectors).
-     *   3. edgeSurvival (25%): Fraction of significant (ΔE >= 15) spatial
-     *      boundaries separated onto distinct screens.
+     *   2. sectorRetention (40%): Fraction of active source chromatic sectors where a
+     *      screen preserves BOTH partition isolation (source conditional mean within
+     *      ±20° of sector center, C* >= 18) AND actual printed ink hue (paletteLab[k]
+     *      within ±22° of sector center, C* >= 18, with smooth hue-fit weighting).
+     *      Prevents separations that map a distinct hue onto a wrong-hue ink from
+     *      getting false credit.
+     *   3. edgeSurvival (15%): Fraction of significant (ΔE >= 15) spatial boundaries
+     *      separated onto distinct screens.
+     *
+     * When `options.paletteLab` is omitted (legacy palette-invariant mode):
+     *   Preserves the original source-conditional-mean sectorRetention and 45/30/25 weights.
      *
      * @param {Uint16Array} labPixels    - 16-bit Lab interleaved (0-32768 engine encoding)
      * @param {Uint8Array|Uint16Array} colorIndices - Screen index per pixel
@@ -325,6 +327,7 @@ const RevelationError = {
      * @param {number} height
      * @param {Object} [options]
      * @param {number} [options.edgeSurvival] - Precomputed edgeSurvival (0-1) to avoid rescanning
+     * @param {Array<{L:number, a:number, b:number}>} [options.paletteLab] - Printed ink palette in perceptual Lab
      * @returns {{ infoRetained: number, vocabR2: number, sectorRetention: number, keptSectors: number, sourceSectors: number, edgeSurvival: number, activeScreens: number }}
      */
     informationRetained16(labPixels, colorIndices, paletteCount, width, height, options) {
@@ -336,13 +339,16 @@ const RevelationError = {
             };
         }
 
+        const paletteLab = (options && Array.isArray(options.paletteLab)) ? options.paletteLab : null;
+        const colorAware = paletteLab !== null;
+
         const K = Math.max(1, paletteCount | 0);
         const stride = K <= 32 ? 32 : K + 1;
         const L_SCALE = 100 / 32768;
         const AB_SCALE = 128 / 16384;
-        const CHROMA_GATE = 20;
+        const CHROMA_GATE = colorAware ? 18 : 20;
         const CHROMA_GATE_SQ = CHROMA_GATE * CHROMA_GATE;
-        const MIN_SEC_PX = Math.max(25, Math.round(N * 0.0015));
+        const MIN_SEC_PX = Math.max(25, Math.round(N * (colorAware ? 0.0012 : 0.0015)));
         const RAD_TO_DEG = 180 / Math.PI;
 
         const kCnt = new Float64Array(K);
@@ -403,12 +409,21 @@ const RevelationError = {
                 const mC = Math.sqrt(mA * mA + mB * mB);
                 let mHue = Math.atan2(mB, mA) * RAD_TO_DEG;
                 if (mHue < 0) mHue += 360;
-                screens.push({ k, mL, mA, mB, mC, mHue });
+
+                let inkC = mC;
+                let inkHue = mHue;
+                if (colorAware && k < paletteLab.length && paletteLab[k]) {
+                    const ink = paletteLab[k];
+                    inkC = Math.sqrt(ink.a * ink.a + ink.b * ink.b);
+                    inkHue = Math.atan2(ink.b, ink.a) * RAD_TO_DEG;
+                    if (inkHue < 0) inkHue += 360;
+                }
+                screens.push({ k, mL, mA, mB, mC, mHue, inkC, inkHue });
             }
         }
         const activeScreens = screens.length;
 
-        // Evaluate active source hue sectors and screen conditional-mean retention
+        // Evaluate active source hue sectors and screen retention
         let sourceSectors = 0;
         let keptSectors = 0;
         let keptSectorsScore = 0;
@@ -424,15 +439,30 @@ const RevelationError = {
                 for (let j = 0; j < screens.length; j++) {
                     const sc = screens[j];
                     if (activeScreens <= 1 || sc.mC < CHROMA_GATE) continue;
-                    let dHue = Math.abs(sc.mHue - secCenter);
-                    if (dHue > 180) dHue = 360 - dHue;
-                    if (dHue <= 18) {
-                        const r = Math.min(1, sc.mC / (0.65 * srcMeanC));
-                        if (r > bestRatio) bestRatio = r;
+                    if (colorAware) {
+                        if (sc.inkC < CHROMA_GATE) continue;
+                        let dSrc = Math.abs(sc.mHue - secCenter);
+                        if (dSrc > 180) dSrc = 360 - dSrc;
+                        let dInk = Math.abs(sc.inkHue - secCenter);
+                        if (dInk > 180) dInk = 360 - dInk;
+                        if (dSrc <= 20 && dInk <= 22) {
+                            const srcRatio = Math.min(1, sc.mC / (0.65 * srcMeanC));
+                            const inkRatio = Math.min(1, sc.inkC / (0.65 * srcMeanC));
+                            const hueFit = 1 - 0.3 * (dInk / 22);
+                            const r = Math.min(srcRatio, inkRatio) * hueFit;
+                            if (r > bestRatio) bestRatio = r;
+                        }
+                    } else {
+                        let dHue = Math.abs(sc.mHue - secCenter);
+                        if (dHue > 180) dHue = 360 - dHue;
+                        if (dHue <= 18) {
+                            const r = Math.min(1, sc.mC / (0.65 * srcMeanC));
+                            if (r > bestRatio) bestRatio = r;
+                        }
                     }
                 }
                 keptSectorsScore += bestRatio;
-                if (bestRatio >= 0.75) keptSectors++;
+                if (bestRatio >= (colorAware ? 0.70 : 0.75)) keptSectors++;
             }
         }
         const sectorRetention = sourceSectors > 0 ? keptSectorsScore / sourceSectors : 1;
@@ -516,7 +546,9 @@ const RevelationError = {
             : this.edgeSurvival16(labPixels, colorIndices, width, height, options).edgeSurvival;
 
         const infoRetained = sourceSectors > 0
-            ? 100 * (0.45 * vocabR2 + 0.30 * sectorRetention + 0.25 * edgeVal)
+            ? colorAware
+                ? 100 * (0.45 * vocabR2 + 0.40 * sectorRetention + 0.15 * edgeVal)
+                : 100 * (0.45 * vocabR2 + 0.30 * sectorRetention + 0.25 * edgeVal)
             : 100 * (0.65 * vocabR2 + 0.35 * edgeVal);
 
         return {

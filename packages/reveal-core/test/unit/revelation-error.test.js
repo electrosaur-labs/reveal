@@ -422,5 +422,47 @@ describe('RevelationError', () => {
             expect(lostAccent.infoRetained).toBeLessThan(full.infoRetained - 25);
             expect(collapsed.infoRetained).toBe(0);
         });
+
+        it('penalizes wrong-hue printed ink when paletteLab is provided (color-aware R)', () => {
+            // 30x30 image (900 px): 435 white, 435 dark, 30 vivid green accent (a=-50, b=50, hue 135° = sector 4 center)
+            const w = 30, h = 30, N = w * h;
+            const lab16 = new Uint16Array(N * 3);
+            const idx = new Uint8Array(N);
+
+            const white = enc16(92, 0, 0);
+            const dark  = enc16(15, 0, 0);
+            const green = enc16(58, -50, 50);
+
+            for (let i = 0; i < N; i++) {
+                const c = i < 435 ? white : i < 870 ? dark : green;
+                lab16[i * 3]     = c[0];
+                lab16[i * 3 + 1] = c[1];
+                lab16[i * 3 + 2] = c[2];
+                idx[i] = i < 435 ? 0 : i < 870 ? 1 : 2;
+            }
+
+            const trueGreenPalette = [
+                { L: 92, a: 0, b: 0 },
+                { L: 15, a: 0, b: 0 },
+                { L: 58, a: -50, b: 50 }
+            ];
+            const wrongLimePalette = [
+                { L: 92, a: 0, b: 0 },
+                { L: 15, a: 0, b: 0 },
+                { L: 82, a: 15, b: 85 } // yellow-orange (~80°), >50° off from green (135°)
+            ];
+
+            const good = RevelationError.informationRetained16(lab16, idx, 3, w, h, { paletteLab: trueGreenPalette });
+            const wrongHue = RevelationError.informationRetained16(lab16, idx, 3, w, h, { paletteLab: wrongLimePalette });
+
+            expect(good.sourceSectors).toBe(1);
+            expect(good.keptSectors).toBe(1);
+            expect(good.infoRetained).toBeGreaterThan(95);
+
+            expect(wrongHue.sourceSectors).toBe(1);
+            expect(wrongHue.keptSectors).toBe(0);
+            expect(wrongHue.sectorRetention).toBe(0);
+            expect(wrongHue.infoRetained).toBeLessThan(good.infoRetained - 35);
+        });
     });
 });

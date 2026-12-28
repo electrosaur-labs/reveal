@@ -481,11 +481,16 @@ const {
     AB_SCALE
 } = require('./LabEncoding');
 
+// Ratio to normalize 16-bit L differences (327.68 units per Lab L) onto the
+// same 128 units/Lab scale as 16-bit a/b differences (128 / 327.68 = 0.390625).
+// Without this factor, dL² is over-weighted by (327.68/128)² = 6.5536×.
+const L16_TO_AB16 = AB_SCALE / L_SCALE;
+
 /**
  * CIE76 squared distance in native 16-bit integer space
  *
- * Computes distance directly on 16-bit Lab values without conversion.
- * For nearest-neighbor comparisons, relative ordering is preserved.
+ * Normalizes dL by L16_TO_AB16 (0.390625) so L, a, and b share the same
+ * 128-units-per-perceptual-Lab scale (exact parity with perceptual CIE76).
  *
  * @param {number} L1 - First color L (0-32768)
  * @param {number} a1 - First color a (0-32768, 16384=neutral)
@@ -493,10 +498,10 @@ const {
  * @param {number} L2 - Second color L (0-32768)
  * @param {number} a2 - Second color a (0-32768, 16384=neutral)
  * @param {number} b2 - Second color b (0-32768, 16384=neutral)
- * @returns {number} - Squared distance in 16-bit² units
+ * @returns {number} - Squared distance in 16-bit a/b² units (128² per ΔE²)
  */
 function cie76SquaredInline16(L1, a1, b1, L2, a2, b2) {
-    const dL = L1 - L2;
+    const dL = (L1 - L2) * L16_TO_AB16;
     const da = a1 - a2;
     const db = b1 - b2;
     return dL * dL + da * da + db * db;
@@ -505,7 +510,8 @@ function cie76SquaredInline16(L1, a1, b1, L2, a2, b2) {
 /**
  * CIE76 weighted squared distance in native 16-bit integer space
  *
- * Applies L-weighting for shadow preservation, computed in 16-bit space.
+ * Applies L-weighting for shadow preservation, computed in 16-bit space
+ * with dL normalized by L16_TO_AB16 (0.390625) to match a/b perceptual scale.
  * Shadow threshold is 13107 (= 40% L in 16-bit units).
  *
  * @param {number} L1 - First color L (0-32768)
@@ -516,10 +522,10 @@ function cie76SquaredInline16(L1, a1, b1, L2, a2, b2) {
  * @param {number} b2 - Second color b (0-32768, 16384=neutral)
  * @param {number} [shadowThreshold16=13107] - L threshold in 16-bit units (default: 40%)
  * @param {number} [shadowWeight=2.0] - L multiplier when avgL < threshold
- * @returns {number} - Squared weighted distance in 16-bit² units
+ * @returns {number} - Squared weighted distance in 16-bit a/b² units
  */
 function cie76WeightedSquaredInline16(L1, a1, b1, L2, a2, b2, shadowThreshold16 = 13107, shadowWeight = 2.0) {
-    const dL = L1 - L2;
+    const dL = (L1 - L2) * L16_TO_AB16;
     const da = a1 - a2;
     const db = b1 - b2;
 
@@ -556,7 +562,7 @@ function cie76WeightedSquaredInline16(L1, a1, b1, L2, a2, b2, shadowThreshold16 
  * @returns {number} - Squared CIE94 distance in 16-bit² units
  */
 function cie94SquaredInline16(L1, a1, b1, L2, a2, b2, C_ref, k1_16 = 0.000352, k2_16 = 0.000117) {
-    const dL = L1 - L2;
+    const dL = (L1 - L2) * L16_TO_AB16;
     const da = a1 - a2;
     const db = b1 - b2;
 
