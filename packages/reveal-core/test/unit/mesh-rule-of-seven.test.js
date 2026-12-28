@@ -86,13 +86,14 @@ describe('MechanicalKnobs.enforceMeshRuleOfSeven — hard physical floor', () =>
         expect(masks[1][10 * width + 10]).toBe(0);
     });
 
-    it('keeps a dot that already meets the mesh floor', async () => {
+    it('keeps an isolated dot that meets the 2x isolated-dot floor (and removes a 1x isolated dot)', async () => {
         const meshTPI = 230, dpi = 300;
-        const floorPx = MeshPhysics.minDotPx(meshTPI, dpi); // 10
-        const width = floorPx + 10, height = floorPx + 10;
+        const floorPx = MeshPhysics.minDotPx(meshTPI, dpi); // 10 -> isolated dot floor = 20
+        const dotFloorPx = floorPx * 2;
+        const width = dotFloorPx + 10, height = dotFloorPx + 10;
         const colorIndices = new Uint8Array(width * height);
-        for (let y = 2; y < 2 + floorPx; y++) {
-            for (let x = 2; x < 2 + floorPx; x++) colorIndices[y * width + x] = 1;
+        for (let y = 2; y < 2 + dotFloorPx; y++) {
+            for (let x = 2; x < 2 + dotFloorPx; x++) colorIndices[y * width + x] = 1;
         }
         const masks = MechanicalKnobs.rebuildMasks(colorIndices, 2, width * height);
 
@@ -202,14 +203,12 @@ describe('MechanicalKnobs.enforceMeshRuleOfSeven — filament pruning integratio
         }
     });
 
-    it('does not prune a thin, anchor-less line that survives via the LINE rule', async () => {
-        // 3px-thick strip: locally wide enough to pass the LINE rule's width
-        // test (sqDist reaches lineSqRadius=2.25 at its center row) but never
-        // reaches dot-width (dotSqRadius=9) anywhere — exactly the "no anchor
-        // anywhere" case the pruning pass must leave alone.
-        const width = 60, height = 20;
+    it('does not prune a 6px-thick continuous line that survives via the LINE rule (lineSpanPx = floorPx)', async () => {
+        // 6px-thick continuous strip (length 50 >= 24): locally wide enough to
+        // pass the LINE rule (lineSpanPx = 6px) without hitting isolated-dot width (12px).
+        const width = 60, height = 24;
         const colorIndices = new Uint8Array(width * height);
-        for (let y = 9; y <= 11; y++) {
+        for (let y = 9; y <= 14; y++) {
             for (let x = 5; x < 55; x++) colorIndices[y * width + x] = 1;
         }
         const masks = MechanicalKnobs.rebuildMasks(colorIndices, 2, width * height);
@@ -219,7 +218,7 @@ describe('MechanicalKnobs.enforceMeshRuleOfSeven — filament pruning integratio
         });
 
         expect(result.pixelsPruned).toBe(0);
-        expect(masks[1][10 * width + 30]).toBe(255);
+        expect(masks[1][11 * width + 30]).toBe(255);
     });
 
     it('preserves a 3px-thick stroke attached to a 20x16 anchor blob 100% intact while still pruning a 1px filament', async () => {
@@ -268,25 +267,35 @@ describe('Paired SAATI Mesh Separation & ProxyEngine Baseline Compaction', () =>
         expect(MeshPhysics.minDotPx(230, 300, 7, 40)).toBe(9);
         expect(MeshPhysics.minDotPx(355, 300, 7, 31)).toBe(6);
 
-        // 1. Rule-of-7 dot floor: an isolated 7x7 square dot (area 49 px) survives 355-31 (minArea = 6*6 = 36 px)
-        //    but is eliminated as sub-mesh debris on 230-40 (minArea = 9*9 = 81 px)!
+        // 1. Isolated-dot floor (2x mesh floor):
+        //    355-31 @ 300dpi -> floor=6, dotFloor=12px (1.02mm); 230-40 -> floor=9, dotFloor=18px.
+        //    An isolated 14x14 square dot survives 355-31 (14 >= 12) but is eliminated on 230-40 (14 < 18),
+        //    while an isolated 7x7 pinhole is eliminated on BOTH (prevents drying-in across 20-30 pulls).
         const W = 40, H = 40;
-        const make7x7Indices = () => {
+        const makeSquare = (size) => {
             const idx = new Uint8Array(W * H);
-            for (let y = 16; y < 23; y++) {
-                for (let x = 16; x < 23; x++) idx[y * W + x] = 1;
+            const start = Math.floor((W - size) / 2);
+            for (let y = start; y < start + size; y++) {
+                for (let x = start; x < start + size; x++) idx[y * W + x] = 1;
             }
             return idx;
         };
 
-        const idx355 = make7x7Indices();
+        const idx7 = makeSquare(7);
+        const masks7 = MechanicalKnobs.rebuildMasks(idx7, 2, W * H);
+        await MechanicalKnobs.enforceMeshRuleOfSeven(masks7, idx7, W, H, {
+            meshTPI: 355, threadDiaUm: 31, ruleOfN: 7, imageDpi: 300
+        });
+        expect(masks7[1][19 * W + 19]).toBe(0);
+
+        const idx355 = makeSquare(14);
         const masks355 = MechanicalKnobs.rebuildMasks(idx355, 2, W * H);
         await MechanicalKnobs.enforceMeshRuleOfSeven(masks355, idx355, W, H, {
             meshTPI: 355, threadDiaUm: 31, ruleOfN: 7, imageDpi: 300
         });
         expect(masks355[1][19 * W + 19]).toBe(255);
 
-        const idx230 = make7x7Indices();
+        const idx230 = makeSquare(14);
         const masks230 = MechanicalKnobs.rebuildMasks(idx230, 2, W * H);
         await MechanicalKnobs.enforceMeshRuleOfSeven(masks230, idx230, W, H, {
             meshTPI: 230, threadDiaUm: 40, ruleOfN: 7, imageDpi: 300

@@ -434,6 +434,10 @@ class ProductionWorker {
             );
         }
 
+        if (knobs.shadowClamp > 0) {
+            MechanicalKnobs.applyShadowClamp(masks, colorIndices, labPalette, width, height, knobs.shadowClamp);
+        }
+
         if (knobs.meshSize > 0) {
             await MechanicalKnobs.enforceMeshRuleOfSeven(masks, colorIndices, width, height, {
                 meshTPI: knobs.meshSize,
@@ -441,10 +445,6 @@ class ProductionWorker {
                 imageDpi: knobs.imageDpi || 0,
                 ruleOfN: knobs.ruleOfN != null ? knobs.ruleOfN : 7.0
             });
-        }
-
-        if (knobs.shadowClamp > 0) {
-            MechanicalKnobs.applyShadowClamp(masks, colorIndices, labPalette, width, height, knobs.shadowClamp);
         }
 
         // Apply trapping — convert points → pixels using document DPI.
@@ -524,6 +524,12 @@ class ProductionWorker {
             MechanicalKnobs.applySpeckleRescue(masks, colorIndices, width, height, speckleRescue, 0, meshSize || 0, imageDpi || 0, ruleOfN, threadDiaUm);
         }
 
+        // ── Apply shadowClamp BEFORE Rule-of-N (shared with ProxyEngine) ──
+        // Uses tonal-aware edge erosion so sub-floor chips are swept by Rule-of-N below.
+        if (shadowClamp > 0) {
+            MechanicalKnobs.applyShadowClamp(masks, colorIndices, labPalette, width, height, shadowClamp);
+        }
+
         // ── Rule of 7 (Rule of N): physical floor on committed output when mesh awareness is on ──
         // Only enforced when a screen mesh is selected (meshSize > 0). When mesh awareness
         // is disabled ("No Mesh (0)"), Rule of 7 is bypassed to preserve pure 1px details.
@@ -534,12 +540,6 @@ class ProductionWorker {
             });
             const prunedPct = pixelCount > 0 ? (ruleOfSevenResult.pixelsPruned / pixelCount) * 100 : 0;
             logger.log(`[ProductionWorker] Rule-of-7: clusters=${ruleOfSevenResult.clustersRemoved} removed=${ruleOfSevenResult.pixelsRemoved}px pruned=${ruleOfSevenResult.pixelsPruned}px (${prunedPct.toFixed(3)}% of image, archetype=${activeArchetypeId})`);
-        }
-
-        // ── Apply shadowClamp (shared with ProxyEngine) ──
-        // Uses tonal-aware edge erosion (same algorithm as proxy preview)
-        if (shadowClamp > 0) {
-            MechanicalKnobs.applyShadowClamp(masks, colorIndices, labPalette, width, height, shadowClamp);
         }
 
         // ── Apply trapping (production-only, after all other knobs) ──

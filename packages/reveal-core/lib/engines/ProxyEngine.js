@@ -944,8 +944,14 @@ class ProxyEngine {
             params.threadDiaUm || 0
         );
 
+        if (params.shadowClamp !== undefined) {
+            await _progress('Clamping shadows…', 93);
+            await this._applyShadowClamp(params.shadowClamp);
+        }
+
         // Enforce identical Rule of N + filament pruning floor as ProductionWorker._buildLayers
-        // when mesh physics is active (meshSize > 0), right after speckleRescue and before shadowClamp.
+        // when mesh physics is active (meshSize > 0), AFTER shadowClamp so edge erosion
+        // cannot chip off sub-floor fragments that would dry in on press.
         if (params.meshSize > 0) {
             const { masks, colorIndices, width, height } = this.separationState;
             const originalWidth = this.sourceMetadata && this.sourceMetadata.originalWidth;
@@ -956,11 +962,6 @@ class ProxyEngine {
                 originalWidth,
                 ruleOfN: params.ruleOfN || 0,
             });
-        }
-
-        if (params.shadowClamp !== undefined) {
-            await _progress('Clamping shadows…', 95);
-            await this._applyShadowClamp(params.shadowClamp);
         }
     }
 

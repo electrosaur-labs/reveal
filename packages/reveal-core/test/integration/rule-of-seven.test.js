@@ -158,7 +158,7 @@ async function separateFixture(fixture, ditherType) {
 describe('Rule of 7 — jethro 800×547', () => {
     let fixture;
     const MESH_TPI = 230, DPI = 300;
-    const REQUIRED_SPAN = MeshPhysics.minDotPx(MESH_TPI, DPI); // 10
+    const REQUIRED_SPAN = MeshPhysics.minDotPx(MESH_TPI, DPI) * 2; // 20 (2x isolated-dot floor)
 
     beforeAll(() => {
         fixture = loadFixture('jethro-800-lab16.labbin.gz');
@@ -206,7 +206,7 @@ describe('Rule of 7 — jethro 800×547', () => {
         // constants above, which are a deliberately different explicit value
         // used by the other tests in this block) so this test tracks
         // whatever MeshPhysics.DEFAULT_MESH_TPI/DEFAULT_DPI actually are.
-        const defaultRequiredSpan = MeshPhysics.minDotPx();
+        const defaultRequiredSpan = MeshPhysics.minDotPx() * 2;
         const allViolations = [];
         for (const mask of masks) {
             allViolations.push(...findRuleOfSevenViolations(mask, width, height, defaultRequiredSpan));
@@ -218,7 +218,7 @@ describe('Rule of 7 — jethro 800×547', () => {
 describe('Rule of 7 — horse 350×512', () => {
     let fixture;
     const MESH_TPI = 305, DPI = 300; // a finer mesh -> smaller (but still enforced) floor
-    const REQUIRED_SPAN = MeshPhysics.minDotPx(MESH_TPI, DPI);
+    const REQUIRED_SPAN = MeshPhysics.minDotPx(MESH_TPI, DPI) * 2;
 
     beforeAll(() => {
         fixture = loadFixture('horse-350x512-lab16.labbin.gz');

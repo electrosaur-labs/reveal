@@ -264,6 +264,11 @@ class MechanicalKnobs {
             effectiveFloorPx = Math.max(1, Math.round(floorPx / linearScale));
         }
 
+        // Isolated-dot floor is 2x the continuous-line floor (12px ≈ 1.0mm dot
+        // vs 6px ≈ 0.5mm line at 355-31 / N=7 / 300 dpi) so isolated pinholes
+        // hold enough ink volume to stay open across a 20-30 print edition.
+        const dotFloorPx = effectiveFloorPx > 1 ? effectiveFloorPx * 2 : effectiveFloorPx;
+
         let clustersRemoved = 0;
         let pixelsRemoved = 0;
         let pixelsPruned = 0;
@@ -296,7 +301,7 @@ class MechanicalKnobs {
             const mask = masks[colorIdx];
             const sqDist = SeparationEngine._squaredDistanceToBackground(mask, width, height);
 
-            const despeckleResult = SeparationEngine._despeckleMaskBySpan(mask, width, height, effectiveFloorPx, sqDist);
+            const despeckleResult = SeparationEngine._despeckleMaskBySpan(mask, width, height, dotFloorPx, sqDist);
             clustersRemoved += despeckleResult.clustersRemoved;
             pixelsRemoved += despeckleResult.pixelsRemoved;
 
@@ -313,13 +318,30 @@ class MechanicalKnobs {
         // already-vetted DOT-or-LINE logic rather than new orphan-detection
         // code, per the Architect's "must not create new specks" directive).
         for (const colorIdx of prunedColorIndices) {
-            const result = SeparationEngine._despeckleMaskBySpan(masks[colorIdx], width, height, effectiveFloorPx);
+            const result = SeparationEngine._despeckleMaskBySpan(masks[colorIdx], width, height, dotFloorPx);
             clustersRemoved += result.clustersRemoved;
             pixelsRemoved += result.pixelsRemoved;
             await yieldToHost();
         }
 
         MechanicalKnobs.healOrphanedPixels(masks, colorIndices, width, height);
+
+        // Post-heal sweep: healing removed specks into neighboring masks can
+        // occasionally form fresh sub-floor islands; one cleanup pass + re-heal
+        // converges to clean stencils without leaving unprintable debris.
+        if (dotFloorPx > 1) {
+            let postHealRemoved = 0;
+            for (let colorIdx = 0; colorIdx < masks.length; colorIdx++) {
+                const res = SeparationEngine._despeckleMaskBySpan(masks[colorIdx], width, height, dotFloorPx);
+                clustersRemoved += res.clustersRemoved;
+                pixelsRemoved += res.pixelsRemoved;
+                postHealRemoved += res.clustersRemoved;
+                await yieldToHost();
+            }
+            if (postHealRemoved > 0) {
+                MechanicalKnobs.healOrphanedPixels(masks, colorIndices, width, height);
+            }
+        }
 
         return { clustersRemoved, pixelsRemoved, pixelsPruned };
     }
