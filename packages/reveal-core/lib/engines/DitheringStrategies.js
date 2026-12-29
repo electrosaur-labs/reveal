@@ -13,7 +13,34 @@
  */
 
 const logger = require("../utils/logger");
-const { cie76SquaredInline } = require("../color/LabDistance");
+const {
+    DistanceMetric,
+    cie76SquaredInline,
+    cie94SquaredInline,
+    cie2000SquaredInline,
+    DEFAULT_CIE94_PARAMS,
+    preparePaletteChroma
+} = require("../color/LabDistance");
+
+/**
+ * Compute squared Lab distance between a pixel and palette entry `j`
+ * using the active distanceConfig (defaults to fast CIE76).
+ * @private
+ */
+function _distSqForConfig(L, a, b, p, paletteIdx, distanceConfig, paletteChroma) {
+    if (!distanceConfig || !distanceConfig.metric || distanceConfig.metric === DistanceMetric.CIE76) {
+        return cie76SquaredInline(L, a, b, p.L, p.a, p.b);
+    }
+    if (distanceConfig.metric === DistanceMetric.CIE94) {
+        const params = distanceConfig.cie94Params || DEFAULT_CIE94_PARAMS;
+        const pChroma = paletteChroma ? paletteChroma[paletteIdx] : Math.sqrt(p.a * p.a + p.b * p.b);
+        return cie94SquaredInline(p.L, p.a, p.b, L, a, b, pChroma, params.k1, params.k2);
+    }
+    if (distanceConfig.metric === DistanceMetric.CIE2000) {
+        return cie2000SquaredInline(L, a, b, p.L, p.a, p.b);
+    }
+    return cie76SquaredInline(L, a, b, p.L, p.a, p.b);
+}
 
 /**
  * Standard 8x8 Bayer Matrix (values 0-63)
@@ -46,14 +73,14 @@ const BAYER_MATRIX = [
  *   SeparationEngine._mapPixelsBlockDithered).
  * @returns {number} - Index of nearest color
  */
-function getNearest(L, a, b, labPalette, candidateIndices) {
+function getNearest(L, a, b, labPalette, candidateIndices = null, distanceConfig = null, paletteChroma = null) {
     let minDistSq = Infinity;
     let bestIdx = 0;
 
     if (candidateIndices) {
         for (const j of candidateIndices) {
             const p = labPalette[j];
-            const distSq = cie76SquaredInline(L, a, b, p.L, p.a, p.b);
+            const distSq = _distSqForConfig(L, a, b, p, j, distanceConfig, paletteChroma);
             if (distSq < minDistSq) {
                 minDistSq = distSq;
                 bestIdx = j;
@@ -64,7 +91,7 @@ function getNearest(L, a, b, labPalette, candidateIndices) {
 
     for (let j = 0; j < labPalette.length; j++) {
         const p = labPalette[j];
-        const distSq = cie76SquaredInline(L, a, b, p.L, p.a, p.b);
+        const distSq = _distSqForConfig(L, a, b, p, j, distanceConfig, paletteChroma);
 
         if (distSq < minDistSq) {
             minDistSq = distSq;
@@ -77,23 +104,24 @@ function getNearest(L, a, b, labPalette, candidateIndices) {
 
 /**
  * Finds the two nearest palette colors to a given Lab pixel
- * Uses squared CIE76 distances for performance (avoids sqrt)
+ * Uses squared distances for performance (avoids sqrt during comparison)
  * Delegates to centralized LabDistance module.
  *
  * @param {number} L - Lightness (0-100)
  * @param {number} a - Green-red axis (-128 to 127)
  * @param {number} b - Blue-yellow axis (-128 to 127)
  * @param {Array<{L,a,b}>} labPalette - Palette colors
+ * @param {Object|null} [distanceConfig] - Distance metric config
+ * @param {Float32Array|null} [paletteChroma] - Precomputed palette chromas for CIE94
  * @returns {{i1: number, i2: number, d1: number, d2: number}} - Indices and squared distances
  */
-function getTwoNearest(L, a, b, labPalette) {
+function getTwoNearest(L, a, b, labPalette, distanceConfig = null, paletteChroma = null) {
     let d1 = Infinity, d2 = Infinity;
     let i1 = 0, i2 = 0;
 
     for (let j = 0; j < labPalette.length; j++) {
         const p = labPalette[j];
-        // Squared CIE76 distance (faster - no sqrt needed)
-        const distSq = cie76SquaredInline(L, a, b, p.L, p.a, p.b);
+        const distSq = _distSqForConfig(L, a, b, p, j, distanceConfig, paletteChroma);
 
         if (distSq < d1) {
             // New closest color
@@ -236,7 +264,7 @@ function distributeStuckiError(buf, x, y, w, h, eL, eA, eB) {
  * @param {Function} onProgress - Progress callback
  * @returns {Promise<Uint8Array>} - Palette indices
  */
-async function floydSteinberg(rawBytes, labPalette, width, height, onProgress, blockGating = null) {
+async function floydSteinberg(rawBytes, labPalette, width, height, onProgress, blockGating = null, distanceConfig = null) {
     const pixelCount = rawBytes.length / 3;
     const colorIndices = new Uint8Array(pixelCount);
 
@@ -244,6 +272,10 @@ async function floydSteinberg(rawBytes, labPalette, width, height, onProgress, b
     if (!labPalette || labPalette.length === 0) {
         return colorIndices;
     }
+
+    const paletteChroma = (distanceConfig && distanceConfig.metric === DistanceMetric.CIE94)
+        ? preparePaletteChroma(labPalette)
+        : null;
 
     // Error buffer: L, a, b errors for each pixel (Float32 for fractional accuracy)
     const errorBuf = new Float32Array(rawBytes.length);
@@ -272,7 +304,7 @@ async function floydSteinberg(rawBytes, labPalette, width, height, onProgress, b
         // candidates if BVG flagged it as a hard edge -- see blockGating doc
         // on the function signature)
         const candidateIndices = blockGating?.candidates?.get(i);
-        const bestIdx = getNearest(L, a, b, labPalette, candidateIndices);
+        const bestIdx = getNearest(L, a, b, labPalette, candidateIndices, distanceConfig, paletteChroma);
         colorIndices[i] = bestIdx;
 
         // 3. Calculate quantization error
@@ -316,7 +348,7 @@ async function floydSteinberg(rawBytes, labPalette, width, height, onProgress, b
  * @param {Function} onProgress - Progress callback
  * @returns {Promise<Uint8Array>} - Palette indices
  */
-async function atkinson(rawBytes, labPalette, width, height, onProgress, blockGating = null) {
+async function atkinson(rawBytes, labPalette, width, height, onProgress, blockGating = null, distanceConfig = null) {
     const pixelCount = rawBytes.length / 3;
     const colorIndices = new Uint8Array(pixelCount);
 
@@ -324,6 +356,10 @@ async function atkinson(rawBytes, labPalette, width, height, onProgress, blockGa
     if (!labPalette || labPalette.length === 0) {
         return colorIndices;
     }
+
+    const paletteChroma = (distanceConfig && distanceConfig.metric === DistanceMetric.CIE94)
+        ? preparePaletteChroma(labPalette)
+        : null;
 
     // Error buffer: L, a, b errors for each pixel (Float32 for fractional accuracy)
     const errorBuf = new Float32Array(rawBytes.length);
@@ -350,7 +386,7 @@ async function atkinson(rawBytes, labPalette, width, height, onProgress, blockGa
         // 2. Find nearest palette color (restricted to this block's local
         // candidates if BVG flagged it as a hard edge)
         const candidateIndices = blockGating?.candidates?.get(i);
-        const bestIdx = getNearest(L, a, b, labPalette, candidateIndices);
+        const bestIdx = getNearest(L, a, b, labPalette, candidateIndices, distanceConfig, paletteChroma);
         colorIndices[i] = bestIdx;
 
         // 3. Calculate quantization error
@@ -388,7 +424,7 @@ async function atkinson(rawBytes, labPalette, width, height, onProgress, blockGa
  * @param {Function} onProgress - Progress callback
  * @returns {Promise<Uint8Array>} - Palette indices
  */
-async function stucki(rawBytes, labPalette, width, height, onProgress, blockGating = null) {
+async function stucki(rawBytes, labPalette, width, height, onProgress, blockGating = null, distanceConfig = null) {
     const pixelCount = rawBytes.length / 3;
     const colorIndices = new Uint8Array(pixelCount);
 
@@ -396,6 +432,10 @@ async function stucki(rawBytes, labPalette, width, height, onProgress, blockGati
     if (!labPalette || labPalette.length === 0) {
         return colorIndices;
     }
+
+    const paletteChroma = (distanceConfig && distanceConfig.metric === DistanceMetric.CIE94)
+        ? preparePaletteChroma(labPalette)
+        : null;
 
     // Error buffer: L, a, b errors for each pixel (Float32 for fractional accuracy)
     const errorBuf = new Float32Array(rawBytes.length);
@@ -422,7 +462,7 @@ async function stucki(rawBytes, labPalette, width, height, onProgress, blockGati
         // 2. Find nearest palette color (restricted to this block's local
         // candidates if BVG flagged it as a hard edge)
         const candidateIndices = blockGating?.candidates?.get(i);
-        const bestIdx = getNearest(L, a, b, labPalette, candidateIndices);
+        const bestIdx = getNearest(L, a, b, labPalette, candidateIndices, distanceConfig, paletteChroma);
         colorIndices[i] = bestIdx;
 
         // 3. Calculate quantization error
@@ -465,7 +505,7 @@ async function stucki(rawBytes, labPalette, width, height, onProgress, blockGati
  * @param {number} scale - Macro-Cell size in pixels (1 = no clustering, >1 = LPI-aware)
  * @returns {Promise<Uint8Array>} - Palette indices
  */
-async function bayer(rawBytes, labPalette, width, height, onProgress, scale = 1) {
+async function bayer(rawBytes, labPalette, width, height, onProgress, scale = 1, distanceConfig = null) {
     const pixelCount = rawBytes.length / 3;
     const colorIndices = new Uint8Array(pixelCount);
 
@@ -478,6 +518,10 @@ async function bayer(rawBytes, labPalette, width, height, onProgress, scale = 1)
     if (labPalette.length === 1) {
         return colorIndices;
     }
+
+    const paletteChroma = (distanceConfig && distanceConfig.metric === DistanceMetric.CIE94)
+        ? preparePaletteChroma(labPalette)
+        : null;
 
     const CHUNK_SIZE = 65536; // 64k pixels per UI yield
 
@@ -492,13 +536,17 @@ async function bayer(rawBytes, labPalette, width, height, onProgress, scale = 1)
         const a = (rawBytes[pxIdx + 1] - 16384) * (128 / 16384);
         const b = (rawBytes[pxIdx + 2] - 16384) * (128 / 16384);
 
-        // Find the TWO closest palette colors using SQUARED distances (faster)
-        const { i1, i2, d1, d2 } = getTwoNearest(L, a, b, labPalette);
+        // Find the TWO closest palette colors using squared distances (faster),
+        // then take sqrt for linear perceptual mixing ratio so midtones are not
+        // quadratically crushed toward the nearer color.
+        const { i1, i2, d1, d2 } = getTwoNearest(L, a, b, labPalette, distanceConfig, paletteChroma);
 
         // Bayer Decision Logic
-        // Calculate relative closeness ratio (0.0 to 1.0)
-        const totalDist = d1 + d2;
-        const ratio = totalDist === 0 ? 0 : d1 / totalDist;
+        // Calculate linear relative closeness ratio (0.0 to 1.0)
+        const s1 = Math.sqrt(d1);
+        const s2 = Math.sqrt(d2);
+        const totalDist = s1 + s2;
+        const ratio = totalDist === 0 ? 0 : s1 / totalDist;
 
         // LPI-AWARE: Sample Bayer matrix at Macro-Cell coordinates
         // When scale > 1, multiple pixels share the same threshold value

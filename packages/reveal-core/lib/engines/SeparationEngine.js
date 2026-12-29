@@ -132,7 +132,7 @@ class SeparationEngine {
         if (strategy) {
             // Ordered dithering (bayer) threshold-samples at Macro-Cell granularity
             if (ditherType === 'bayer') {
-                return strategy(rawBytes, labPalette, width, height, onProgress, scale);
+                return strategy(rawBytes, labPalette, width, height, onProgress, scale, distanceConfig);
             }
             // Error diffusion (floyd-steinberg, atkinson, stucki): at scale > 1, run the
             // diffusion at reduced (Macro-Cell) resolution so every dot it produces is
@@ -140,13 +140,13 @@ class SeparationEngine {
             // this, error diffusion decides per-PIXEL and routinely emits 1px dots —
             // nowhere near the mesh-opening minimum regardless of meshCount.
             if (scale > 1) {
-                return this._mapPixelsBlockDithered(rawBytes, labPalette, width, height, onProgress, strategy, scale);
+                return this._mapPixelsBlockDithered(rawBytes, labPalette, width, height, onProgress, strategy, scale, distanceConfig);
             }
-            return strategy(rawBytes, labPalette, width, height, onProgress);
+            return strategy(rawBytes, labPalette, width, height, onProgress, null, distanceConfig);
         }
 
         // Fallback to nearest-neighbor for unknown types
-        return this._mapPixelsNearestNeighbor(rawBytes, labPalette, onProgress);
+        return this._mapPixelsNearestNeighbor(rawBytes, labPalette, onProgress, distanceConfig);
     }
 
     /**
@@ -170,9 +170,12 @@ class SeparationEngine {
      * @param {number} scale - Macro-Cell size in pixels (> 1)
      * @returns {Promise<Uint8Array>}
      */
-    static async _mapPixelsBlockDithered(rawBytes, labPalette, width, height, onProgress, strategy, scale) {
+    static async _mapPixelsBlockDithered(rawBytes, labPalette, width, height, onProgress, strategy, scale, distanceConfig = null) {
         const blockW = Math.ceil(width / scale);
         const blockH = Math.ceil(height / scale);
+        const paletteChroma = (distanceConfig && distanceConfig.metric === DistanceMetric.CIE94)
+            ? preparePaletteChroma(labPalette)
+            : null;
 
         const blockSums = new Float64Array(blockW * blockH * 3);
         const blockCounts = new Uint32Array(blockW * blockH);
@@ -256,13 +259,7 @@ class SeparationEngine {
                 for (let xx = x0; xx < x1; xx++) {
                     const pi = (yy * width + xx) * 3;
                     const pp = engine16ToPerceptual(rawBytes[pi], rawBytes[pi + 1], rawBytes[pi + 2]);
-                    let bestIdx = 0, minDist = Infinity;
-                    for (let j = 0; j < labPalette.length; j++) {
-                        const pal = labPalette[j];
-                        const dL = pp.L - pal.L, da = pp.a - pal.a, db = pp.b - pal.b;
-                        const d = dL * dL + da * da + db * db;
-                        if (d < minDist) { minDist = d; bestIdx = j; }
-                    }
+                    const bestIdx = DitheringStrategies.getNearest(pp.L, pp.a, pp.b, labPalette, null, distanceConfig, paletteChroma);
                     counts.set(bestIdx, (counts.get(bestIdx) || 0) + 1);
                     samples++;
                 }
@@ -313,7 +310,7 @@ class SeparationEngine {
             ? { candidates: bimodalCandidates }
             : null;
 
-        const blockIndices = await strategy(blockBytes, labPalette, blockW, blockH, null, blockGating);
+        const blockIndices = await strategy(blockBytes, labPalette, blockW, blockH, null, blockGating, distanceConfig);
 
         const colorIndices = new Uint8Array(width * height);
         for (let by = 0; by < blockH; by++) {
@@ -345,21 +342,7 @@ class SeparationEngine {
                         for (let x = x0; x < x1; x++) {
                             const pi = (rowOff + x) * 3;
                             const p = engine16ToPerceptual(rawBytes[pi], rawBytes[pi + 1], rawBytes[pi + 2]);
-                            let bestIdx = candidates[0];
-                            let minDist = Infinity;
-                            for (let ci = 0; ci < candidates.length; ci++) {
-                                const palIdx = candidates[ci];
-                                const pal = labPalette[palIdx];
-                                const dL = p.L - pal.L;
-                                const da = p.a - pal.a;
-                                const db = p.b - pal.b;
-                                const dist = dL * dL + da * da + db * db;
-                                if (dist < minDist) {
-                                    minDist = dist;
-                                    bestIdx = palIdx;
-                                }
-                            }
-                            colorIndices[rowOff + x] = bestIdx;
+                            colorIndices[rowOff + x] = DitheringStrategies.getNearest(p.L, p.a, p.b, labPalette, candidates, distanceConfig, paletteChroma);
                         }
                     }
                 }
@@ -1143,18 +1126,37 @@ class SeparationEngine {
                 if (y < minY) minY = y;
                 if (y > maxY) maxY = y;
 
-                for (let dy = -1; dy <= 1; dy++) {
-                    for (let dx = -1; dx <= 1; dx++) {
-                        if (dx === 0 && dy === 0) continue;
-                        const nx = x + dx;
-                        const ny = y + dy;
-                        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-                        const np = ny * width + nx;
-                        if (mask[np] > 0 && spineVisited[np] === 0 &&
-                            SeparationEngine._meetsSpanAtPixel(sqDist, width, height, nx, ny, lineSpanPx)) {
-                            spineVisited[np] = 1;
-                            compStack[stackPtr++] = np;
-                        }
+                // 4-connected spine traversal (consistent with _despeckleMaskBySpan & healOrphanedPixels)
+                if (x > 0) {
+                    const np = p - 1;
+                    if (mask[np] > 0 && spineVisited[np] === 0 &&
+                        SeparationEngine._meetsSpanAtPixel(sqDist, width, height, x - 1, y, lineSpanPx)) {
+                        spineVisited[np] = 1;
+                        compStack[stackPtr++] = np;
+                    }
+                }
+                if (x + 1 < width) {
+                    const np = p + 1;
+                    if (mask[np] > 0 && spineVisited[np] === 0 &&
+                        SeparationEngine._meetsSpanAtPixel(sqDist, width, height, x + 1, y, lineSpanPx)) {
+                        spineVisited[np] = 1;
+                        compStack[stackPtr++] = np;
+                    }
+                }
+                if (y > 0) {
+                    const np = p - width;
+                    if (mask[np] > 0 && spineVisited[np] === 0 &&
+                        SeparationEngine._meetsSpanAtPixel(sqDist, width, height, x, y - 1, lineSpanPx)) {
+                        spineVisited[np] = 1;
+                        compStack[stackPtr++] = np;
+                    }
+                }
+                if (y + 1 < height) {
+                    const np = p + width;
+                    if (mask[np] > 0 && spineVisited[np] === 0 &&
+                        SeparationEngine._meetsSpanAtPixel(sqDist, width, height, x, y + 1, lineSpanPx)) {
+                        spineVisited[np] = 1;
+                        compStack[stackPtr++] = np;
                     }
                 }
             }
@@ -1172,19 +1174,35 @@ class SeparationEngine {
             const idx = queue[qHead++];
             const d = geoDist[idx];
             const x = idx % width;
-            const y = Math.floor(idx / width);
+            const y = (idx - x) / width;
 
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    if (dx === 0 && dy === 0) continue;
-                    const nx = x + dx;
-                    const ny = y + dy;
-                    if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-                    const nIdx = ny * width + nx;
-                    if (mask[nIdx] > 0 && geoDist[nIdx] === -1) {
-                        geoDist[nIdx] = d + 1;
-                        queue[qTail++] = nIdx;
-                    }
+            // 4-connected geodesic BFS so diagonal-only corner touches cannot anchor thin filaments
+            if (x > 0) {
+                const nIdx = idx - 1;
+                if (mask[nIdx] > 0 && geoDist[nIdx] === -1) {
+                    geoDist[nIdx] = d + 1;
+                    queue[qTail++] = nIdx;
+                }
+            }
+            if (x + 1 < width) {
+                const nIdx = idx + 1;
+                if (mask[nIdx] > 0 && geoDist[nIdx] === -1) {
+                    geoDist[nIdx] = d + 1;
+                    queue[qTail++] = nIdx;
+                }
+            }
+            if (y > 0) {
+                const nIdx = idx - width;
+                if (mask[nIdx] > 0 && geoDist[nIdx] === -1) {
+                    geoDist[nIdx] = d + 1;
+                    queue[qTail++] = nIdx;
+                }
+            }
+            if (y + 1 < height) {
+                const nIdx = idx + width;
+                if (mask[nIdx] > 0 && geoDist[nIdx] === -1) {
+                    geoDist[nIdx] = d + 1;
+                    queue[qTail++] = nIdx;
                 }
             }
         }

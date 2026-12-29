@@ -531,8 +531,9 @@ describe('ProxyEngine.getOriginalPreviewRGBA', () => {
         const result = proxyEngine.getOriginalPreviewRGBA();
         const pixelCount = proxyW * proxyH;
 
-        // Manually replicate the conversion path
-        const lab8 = LabEncoding.convertEngine16bitTo8bitLab(proxyEngine.proxyBuffer, pixelCount);
+        // Manually replicate the conversion path from the unfiltered raw proxy buffer
+        const srcBuf = proxyEngine._rawProxyBuffer || proxyEngine.proxyBuffer;
+        const lab8 = LabEncoding.convertEngine16bitTo8bitLab(srcBuf, pixelCount);
         const rgb = LabEncoding.lab8bitToRgb(lab8, pixelCount);
 
         // Compare a sample of pixels (every 100th) to avoid slow full-buffer comparison

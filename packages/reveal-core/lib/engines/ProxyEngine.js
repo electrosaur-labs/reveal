@@ -529,7 +529,7 @@ class ProxyEngine {
         }
 
         const meanDeltaE = RevelationError.meanDeltaE16(
-            this.proxyBuffer, colorIndices, result.paletteLab, pixelCount
+            buf, colorIndices, result.paletteLab, pixelCount
         );
 
         // Structural fidelity: measure once against the raw (unfiltered) proxy buffer
@@ -690,9 +690,10 @@ class ProxyEngine {
         }
 
         const pixelCount = w * h;
+        const srcBuf = this._rawProxyBuffer || this.proxyBuffer;
 
         // Lab16 → Lab8 → RGB (3ch) → RGBA (4ch)
-        const lab8 = LabEncoding.convertEngine16bitTo8bitLab(this.proxyBuffer, pixelCount);
+        const lab8 = LabEncoding.convertEngine16bitTo8bitLab(srcBuf, pixelCount);
         const rgb = LabEncoding.lab8bitToRgb(lab8, pixelCount);
 
         const rgba = new Uint8ClampedArray(pixelCount * 4);
@@ -720,8 +721,9 @@ class ProxyEngine {
         if (!this.separationState || !this.proxyBuffer) return [];
 
         const state = this.separationState;
+        const srcBuf = this._rawProxyBuffer || this.proxyBuffer;
         return SuggestedColorAnalyzer.analyze(
-            this.proxyBuffer, state.width, state.height, state.palette,
+            srcBuf, state.width, state.height, state.palette,
             { substrateMode: this._substrateMode || 'auto' }
         );
     }
@@ -839,23 +841,8 @@ class ProxyEngine {
     restoreBaselineSnapshot(snapshot, config) {
         const startTime = performance.now();
 
-        // Restore preprocessing state — if the cached archetype used a different
-        // filter intensity, swap the proxyBuffer to match
-        if (snapshot.preprocessingIntensity !== this._proxyPreprocessingIntensity && this._rawProxyBuffer) {
-            const intensity = snapshot.preprocessingIntensity;
-            if (intensity && intensity !== 'off') {
-                const buf = new Uint16Array(this._rawProxyBuffer);
-                const isHeavy = intensity === 'heavy';
-                const radius = isHeavy ? 5 : 3;
-                BilateralFilter.applyBilateralFilterLab(buf, snapshot.width, snapshot.height, radius, 5000);
-                this.proxyBuffer = buf;
-            } else {
-                this.proxyBuffer = this._rawProxyBuffer;
-            }
-            this._proxyPreprocessingIntensity = intensity;
-        }
-
-        // Deep-copy into _baselineState
+        // Deep-copy into _baselineState and separationState first so _bufferForConfig
+        // sees snapshot's width/height, then swap proxyBuffer via the shared cache.
         this._baselineState = {
             palette: snapshot.palette.map(c => ({ ...c })),
             rgbPalette: snapshot.rgbPalette ? snapshot.rgbPalette.map(c =>
@@ -871,6 +858,16 @@ class ProxyEngine {
 
         // Also set separationState from the restored baseline
         this._restoreFromBaseline();
+
+        // Restore preprocessing state — normalize 'none' -> 'off' and reuse cached buffers
+        const rawIntensity = snapshot.preprocessingIntensity;
+        const normalizedIntensity = (rawIntensity === 'none' || rawIntensity === 'off')
+            ? 'off'
+            : (rawIntensity || 'auto');
+        if (normalizedIntensity !== this._proxyPreprocessingIntensity && this._rawProxyBuffer) {
+            this.proxyBuffer = this._bufferForConfig({ preprocessingIntensity: normalizedIntensity });
+            this._proxyPreprocessingIntensity = normalizedIntensity;
+        }
 
         // Sync metadata that rePosterize normally sets
         if (config) {

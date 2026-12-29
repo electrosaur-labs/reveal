@@ -258,16 +258,20 @@ class MechanicalKnobs {
         const { meshTPI = 0, threadDiaUm = 0, imageDpi = 0, originalWidth = 0, ruleOfN = 0 } = options;
         const floorPx = MeshPhysics.minDotPx(meshTPI, imageDpi, ruleOfN, threadDiaUm);
 
-        let effectiveFloorPx = floorPx;
-        if (originalWidth && originalWidth > width) {
-            const linearScale = originalWidth / width;
-            effectiveFloorPx = Math.max(1, Math.round(floorPx / linearScale));
-        }
-
         // Isolated-dot floor is 2x the continuous-line floor (12px ≈ 1.0mm dot
         // vs 6px ≈ 0.5mm line at 355-31 / N=7 / 300 dpi) so isolated pinholes
         // hold enough ink volume to stay open across a 20-30 print edition.
-        const dotFloorPx = effectiveFloorPx > 1 ? effectiveFloorPx * 2 : effectiveFloorPx;
+        // Scale both floors directly from production dimensions so proxy scaling
+        // on large documents (e.g. 5400px -> 1000px) doesn't collapse dotFloorPx
+        // to 1 (no-op) when effectiveFloorPx rounds down to 1.
+        const fullDotFloorPx = floorPx > 1 ? floorPx * 2 : floorPx;
+        let effectiveFloorPx = floorPx;
+        let dotFloorPx = fullDotFloorPx;
+        if (originalWidth && originalWidth > width) {
+            const linearScale = originalWidth / width;
+            effectiveFloorPx = Math.max(1, Math.round(floorPx / linearScale));
+            dotFloorPx = Math.max(1, Math.round(fullDotFloorPx / linearScale));
+        }
 
         let clustersRemoved = 0;
         let pixelsRemoved = 0;
@@ -324,24 +328,11 @@ class MechanicalKnobs {
             await yieldToHost();
         }
 
+        // Under 4-connected healing, every healed pixel is 4-adjacent to an
+        // existing surviving component of the donor mask, so healing can only
+        // grow surviving components and never creates disconnected sub-floor
+        // islands — no redundant post-heal DT sweep needed.
         MechanicalKnobs.healOrphanedPixels(masks, colorIndices, width, height);
-
-        // Post-heal sweep: healing removed specks into neighboring masks can
-        // occasionally form fresh sub-floor islands; one cleanup pass + re-heal
-        // converges to clean stencils without leaving unprintable debris.
-        if (dotFloorPx > 1) {
-            let postHealRemoved = 0;
-            for (let colorIdx = 0; colorIdx < masks.length; colorIdx++) {
-                const res = SeparationEngine._despeckleMaskBySpan(masks[colorIdx], width, height, dotFloorPx);
-                clustersRemoved += res.clustersRemoved;
-                pixelsRemoved += res.pixelsRemoved;
-                postHealRemoved += res.clustersRemoved;
-                await yieldToHost();
-            }
-            if (postHealRemoved > 0) {
-                MechanicalKnobs.healOrphanedPixels(masks, colorIndices, width, height);
-            }
-        }
 
         return { clustersRemoved, pixelsRemoved, pixelsPruned };
     }
@@ -354,11 +345,61 @@ class MechanicalKnobs {
     }
 
     /**
+     * Erode a single binary mask using tonal-modulated neighbor fraction.
+     * Uses a caller-provided Uint8Array scratch bitmask so 20MP+ images avoid
+     * allocating multi-million-element JS arrays.
+     *
+     * @param {Uint8Array} mask - Single color binary mask (mutated in place)
+     * @param {number} width
+     * @param {number} height
+     * @param {number} threshold - Minimum same-mask neighbor fraction (clamped <= 0.875)
+     * @param {Uint8Array} removeFlags - Reusable pixelCount-length scratch buffer
+     * @private
+     */
+    static _erodeMaskByShadowClamp(mask, width, height, threshold, removeFlags) {
+        removeFlags.fill(0);
+
+        for (let y = 0; y < height; y++) {
+            const rowOff = y * width;
+            for (let x = 0; x < width; x++) {
+                const i = rowOff + x;
+                if (mask[i] === 0) continue;
+
+                let same = 0, total = 0;
+                for (let dy = -1; dy <= 1; dy++) {
+                    const ny = y + dy;
+                    if (ny < 0 || ny >= height) continue;
+                    const nRowOff = ny * width;
+                    for (let dx = -1; dx <= 1; dx++) {
+                        if (dx === 0 && dy === 0) continue;
+                        const nx = x + dx;
+                        if (nx >= 0 && nx < width) {
+                            total++;
+                            if (mask[nRowOff + nx] > 0) same++;
+                        }
+                    }
+                }
+
+                if (total > 0 && (same / total) < threshold) {
+                    removeFlags[i] = 1;
+                }
+            }
+        }
+
+        const pixelCount = width * height;
+        for (let i = 0; i < pixelCount; i++) {
+            if (removeFlags[i]) mask[i] = 0;
+        }
+    }
+
+    /**
      * Apply shadowClamp as tonal-aware edge erosion.
      *
      * For each mask pixel, compute the fraction of 8-connected neighbors
      * sharing the same mask. If below a per-ink threshold, zero the pixel.
      * Light inks (high L) erode more aggressively than dark inks.
+     * Threshold is clamped to <= 0.875 (7/8) so solid interior pixels (8/8 = 1.0)
+     * are never erased even at maximum slider + high-L ink.
      *
      * shadowClamp=0%  → nothing removed
      * shadowClamp=10% → removes thin edges (light inks more aggressively)
@@ -372,50 +413,23 @@ class MechanicalKnobs {
      * @param {number} clampPercent - shadowClamp value (0-40%)
      */
     static applyShadowClamp(masks, colorIndices, palette, width, height, clampPercent) {
-        if (clampPercent <= 0) return;
+        if (!Number.isFinite(clampPercent) || clampPercent <= 0) return;
 
         // Map 0-40% slider range onto 0-1.2 base neighbor fraction (3× scale)
         const baseThreshold = (clampPercent / 100) * 3;
+        const removeFlags = new Uint8Array(width * height);
 
         for (let c = 0; c < masks.length; c++) {
-            const mask = masks[c];
-
             // Tonal modulation: light inks erode more, dark inks less
             //   Black ink (L=0):   threshold = base × 0.5 (tolerant)
             //   Mid ink (L=50):    threshold = base × 1.0 (normal)
             //   Light ink (L=100): threshold = base × 1.5 (aggressive)
+            // Clamp at 0.875 (7/8) so solid interior pixels (same/total === 1.0) are never wiped.
             const inkL = (palette[c] && palette[c].L !== undefined) ? palette[c].L : 50;
             const lightnessBoost = inkL / 100;
-            const threshold = baseThreshold * (0.5 + lightnessBoost);
+            const threshold = Math.min(0.875, baseThreshold * (0.5 + lightnessBoost));
 
-            const toRemove = [];
-
-            for (let y = 0; y < height; y++) {
-                for (let x = 0; x < width; x++) {
-                    const i = y * width + x;
-                    if (mask[i] === 0) continue;
-
-                    let same = 0, total = 0;
-                    for (let dy = -1; dy <= 1; dy++) {
-                        for (let dx = -1; dx <= 1; dx++) {
-                            if (dx === 0 && dy === 0) continue;
-                            const nx = x + dx, ny = y + dy;
-                            if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-                                total++;
-                                if (mask[ny * width + nx] > 0) same++;
-                            }
-                        }
-                    }
-
-                    if (same / total < threshold) {
-                        toRemove.push(i);
-                    }
-                }
-            }
-
-            for (const idx of toRemove) {
-                mask[idx] = 0;
-            }
+            MechanicalKnobs._erodeMaskByShadowClamp(masks[c], width, height, threshold, removeFlags);
         }
 
         // Heal eroded edges into surrounding color
@@ -423,47 +437,22 @@ class MechanicalKnobs {
     }
 
     /**
-     * Async variant of applyShadowClamp for ProxyEngine (real-time preview).
-     * Yields to the UI thread between per-color passes so archetype swaps stay responsive.
-     * ProductionWorker and batch callers use the synchronous applyShadowClamp.
+     * Async variant of applyShadowClamp for ProxyEngine and ProductionWorker.
+     * Yields to the UI/host thread between per-color passes so archetype swaps
+     * stay responsive and 20MP+ production runs never trip UXP modal timeouts.
      */
     static async applyShadowClampAsync(masks, colorIndices, palette, width, height, clampPercent) {
-        if (clampPercent <= 0) return;
+        if (!Number.isFinite(clampPercent) || clampPercent <= 0) return;
 
         const baseThreshold = (clampPercent / 100) * 3;
+        const removeFlags = new Uint8Array(width * height);
 
         for (let c = 0; c < masks.length; c++) {
-            const mask = masks[c];
             const inkL = (palette[c] && palette[c].L !== undefined) ? palette[c].L : 50;
             const lightnessBoost = inkL / 100;
-            const threshold = baseThreshold * (0.5 + lightnessBoost);
+            const threshold = Math.min(0.875, baseThreshold * (0.5 + lightnessBoost));
 
-            const toRemove = [];
-
-            for (let y = 0; y < height; y++) {
-                for (let x = 0; x < width; x++) {
-                    const i = y * width + x;
-                    if (mask[i] === 0) continue;
-
-                    let same = 0, total = 0;
-                    for (let dy = -1; dy <= 1; dy++) {
-                        for (let dx = -1; dx <= 1; dx++) {
-                            if (dx === 0 && dy === 0) continue;
-                            const nx = x + dx, ny = y + dy;
-                            if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-                                total++;
-                                if (mask[ny * width + nx] > 0) same++;
-                            }
-                        }
-                    }
-
-                    if (same / total < threshold) {
-                        toRemove.push(i);
-                    }
-                }
-            }
-
-            for (const idx of toRemove) mask[idx] = 0;
+            MechanicalKnobs._erodeMaskByShadowClamp(masks[c], width, height, threshold, removeFlags);
 
             // Yield to UXP UI thread between colors so archetype swaps don't freeze
             await new Promise(resolve => setTimeout(resolve, 0));

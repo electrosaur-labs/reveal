@@ -554,10 +554,13 @@ class ProductionWorker {
         }
 
         // ── Apply trapping (production-only, after all other knobs) ──
-        // Expands lighter colors under darker colors to prevent white gaps
+        // Expands lighter colors under darker colors to prevent white gaps.
+        // Uses async variant so 20MP+ documents yield between colors inside executeAsModal.
         if (trapSize > 0) {
             const TrapEngine = Reveal.TrapEngine;
-            const trapResult = TrapEngine.applyTrapping(masks, labPalette, width, height, trapSize);
+            const trapResult = typeof TrapEngine.applyTrappingAsync === 'function'
+                ? await TrapEngine.applyTrappingAsync(masks, labPalette, width, height, trapSize)
+                : TrapEngine.applyTrapping(masks, labPalette, width, height, trapSize);
             logger.log(`[ProductionWorker] Trapping: ${trapResult.trappedCount} colors trapped (max=${trapSize}px dilation)`);
         }
 

@@ -145,18 +145,19 @@ function computeOpenArea(meshTpi, threadDiaUm) {
  * @returns {number} Minimum dot diameter, in pixels (always >= 1)
  */
 function minDotPx(meshTPI, dpi, ruleOfN = PRINT_FACTOR, threadDiaUm = 0) {
-    const tpi = meshTPI > 0 ? meshTPI : DEFAULT_MESH_TPI;
-    const d = dpi > 0 ? dpi : DEFAULT_DPI;
-    const n = (typeof ruleOfN === 'number' && ruleOfN > 0) ? ruleOfN : DEFAULT_RULE_OF_N;
-    if (typeof threadDiaUm === 'number' && threadDiaUm > 0) {
+    const tpi = (Number.isFinite(meshTPI) && meshTPI > 0) ? meshTPI : DEFAULT_MESH_TPI;
+    const d = (Number.isFinite(dpi) && dpi > 0) ? dpi : DEFAULT_DPI;
+    const n = (Number.isFinite(ruleOfN) && ruleOfN > 0) ? ruleOfN : DEFAULT_RULE_OF_N;
+    if (Number.isFinite(threadDiaUm) && threadDiaUm > 0) {
         const pitchUm = UM_PER_INCH / tpi;
-        if (threadDiaUm < pitchUm) {
-            const openArea = Math.max(0.02, Math.pow((pitchUm - threadDiaUm) / pitchUm, 2));
-            const openAreaScale = Math.sqrt(F_OPEN_REF / openArea);
-            return Math.max(1, Math.ceil((n * d / tpi) * openAreaScale - 1e-9));
-        }
+        const rawOpenArea = threadDiaUm < pitchUm
+            ? Math.pow((pitchUm - threadDiaUm) / pitchUm, 2)
+            : 0;
+        const openArea = Math.max(0.02, rawOpenArea);
+        const openAreaScale = Math.sqrt(F_OPEN_REF / openArea);
+        return Math.max(1, Math.ceil((n * d / tpi) * openAreaScale - 1e-9));
     }
-    return Math.max(1, Math.ceil(n * d / tpi));
+    return Math.max(1, Math.ceil((n * d / tpi) - 1e-9));
 }
 
 module.exports = {

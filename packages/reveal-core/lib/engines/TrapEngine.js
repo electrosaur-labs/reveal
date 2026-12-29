@@ -24,76 +24,131 @@
 class TrapEngine {
 
     /**
-     * Main entry point. Modifies masks in place.
-     *
-     * @param {Array<Uint8Array>} masks - Per-color binary masks (255=ink, 0=no ink)
-     * @param {Array<{L, a, b}>} labPalette - Lab colors for lightness sorting
-     * @param {number} width - Image width in pixels
-     * @param {number} height - Image height in pixels
-     * @param {number} maxTrapPixels - Maximum trap expansion (0=off, 1-10 typical)
-     * @returns {{trappedCount: number, trapSizes: Array<{index: number, trapPx: number}>}}
+     * Prepare sorted trappable palette indices (lightest non-white first, empty masks excluded).
+     * @private
      */
-    static applyTrapping(masks, labPalette, width, height, maxTrapPixels) {
-        if (maxTrapPixels <= 0 || !masks || masks.length === 0) {
-            return { trappedCount: 0, trapSizes: [] };
-        }
+    static _prepareTrappable(masks, labPalette, maxTrapPixels) {
+        if (!Number.isFinite(maxTrapPixels) || maxTrapPixels <= 0) return null;
+        if (!masks || !labPalette || masks.length === 0 || labPalette.length === 0) return null;
+        if (masks.length < labPalette.length) return null;
 
         const paletteSize = labPalette.length;
-
-        // Sort palette indices by L descending (lightest first)
         const sortedIndices = [];
         for (let i = 0; i < paletteSize; i++) {
             sortedIndices.push(i);
         }
         sortedIndices.sort((a, b) => labPalette[b].L - labPalette[a].L);
 
-        // Filter out white (L >= 98) and empty masks
         const trappable = [];
         for (const idx of sortedIndices) {
             if (labPalette[idx].L >= 98) continue; // Skip white/substrate
-            // Skip empty masks (no pixels to expand)
-            let hasPixels = false;
             const mask = masks[idx];
+            if (!mask) continue;
+            let hasPixels = false;
             for (let i = 0, len = mask.length; i < len; i++) {
                 if (mask[i] === 255) { hasPixels = true; break; }
             }
             if (hasPixels) trappable.push(idx);
         }
 
-        if (trappable.length <= 1) {
-            // Single color (or none): both lightest and darkest → 0 trap
+        return trappable.length > 1 ? trappable : null;
+    }
+
+    /**
+     * Main entry point. Modifies masks in place.
+     *
+     * Iterates darkest → lightest while accumulating a single union `darkerMask`
+     * buffer (O(K·N) time, 2 buffers total). Since every dilated pixel is only
+     * added inside `darkerMask`, unioning the dilated mask into `darkerMask` is
+     * mathematically identical to unioning the original masks.
+     *
+     * @param {Array<Uint8Array>} masks - Per-color binary masks (255=ink, 0=no ink)
+     * @param {Array<{L, a, b}>} labPalette - Lab colors for lightness sorting
+     * @param {number} width - Image width in pixels
+     * @param {number} height - Image height in pixels
+     * @param {number} maxTrapPixels - Maximum trap expansion (0=off, 1-10 typical)
+     * @returns {{trappedCount: number, trapSizes: Array<{index: number, trapPx: number, expandedPixels: number}>}}
+     */
+    static applyTrapping(masks, labPalette, width, height, maxTrapPixels) {
+        const trappable = TrapEngine._prepareTrappable(masks, labPalette, maxTrapPixels);
+        if (!trappable) {
             return { trappedCount: 0, trapSizes: [] };
         }
 
-        // Calculate trap sizes via linear interpolation
-        // trappable[0] = lightest non-white → max trap
-        // trappable[last] = darkest → 0 trap
-        const trapSizes = [];
+        const pixelCount = width * height;
         const total = trappable.length;
+        const trapSizes = new Array(total);
+        const darkerMask = new Uint8Array(pixelCount);
+        const snapshot = new Uint8Array(pixelCount);
         let trappedCount = 0;
 
-        for (let pos = 0; pos < total; pos++) {
+        for (let pos = total - 1; pos >= 0; pos--) {
             const idx = trappable[pos];
-            const trapPx = (total === 1)
-                ? 0
-                : Math.round(maxTrapPixels * (1 - pos / (total - 1)));
+            const trapPx = Math.round(maxTrapPixels * (1 - pos / (total - 1)));
+            let expanded = 0;
 
-            trapSizes.push({ index: idx, trapPx, expandedPixels: 0 });
+            if (trapPx > 0) {
+                expanded = TrapEngine._dilateMaskInto(
+                    masks[idx], darkerMask, trapPx, width, height, snapshot
+                );
+                if (expanded > 0) trappedCount++;
+            }
 
-            if (trapPx <= 0) continue;
+            trapSizes[pos] = { index: idx, trapPx, expandedPixels: expanded };
 
-            // Build union mask of all darker colors (everything after this position)
-            const darkerMask = TrapEngine._buildDarkerMask(
-                masks, trappable, pos, width, height
-            );
+            // Accumulate into darkerMask for all lighter colors above this one
+            if (pos > 0) {
+                const mask = masks[idx];
+                for (let i = 0; i < pixelCount; i++) {
+                    if (mask[i] === 255) darkerMask[i] = 255;
+                }
+            }
+        }
 
-            // Dilate this color's mask into darker mask territory
-            const expanded = TrapEngine._dilateMaskInto(
-                masks[idx], darkerMask, trapPx, width, height
-            );
+        return { trappedCount, trapSizes };
+    }
 
-            trapSizes[trapSizes.length - 1].expandedPixels = expanded;
-            if (expanded > 0) trappedCount++;
+    /**
+     * Async variant of applyTrapping that yields between colors so 20MP+
+     * production runs inside Photoshop's executeAsModal never trip host timeouts.
+     * Produces bit-for-bit identical masks to applyTrapping.
+     */
+    static async applyTrappingAsync(masks, labPalette, width, height, maxTrapPixels) {
+        const trappable = TrapEngine._prepareTrappable(masks, labPalette, maxTrapPixels);
+        if (!trappable) {
+            return { trappedCount: 0, trapSizes: [] };
+        }
+
+        const pixelCount = width * height;
+        const total = trappable.length;
+        const trapSizes = new Array(total);
+        const darkerMask = new Uint8Array(pixelCount);
+        const snapshot = new Uint8Array(pixelCount);
+        const yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0));
+        let trappedCount = 0;
+
+        for (let pos = total - 1; pos >= 0; pos--) {
+            const idx = trappable[pos];
+            const trapPx = Math.round(maxTrapPixels * (1 - pos / (total - 1)));
+            let expanded = 0;
+
+            if (trapPx > 0) {
+                expanded = TrapEngine._dilateMaskInto(
+                    masks[idx], darkerMask, trapPx, width, height, snapshot
+                );
+                if (expanded > 0) trappedCount++;
+            }
+
+            trapSizes[pos] = { index: idx, trapPx, expandedPixels: expanded };
+
+            if (pos > 0) {
+                const mask = masks[idx];
+                for (let i = 0; i < pixelCount; i++) {
+                    if (mask[i] === 255) darkerMask[i] = 255;
+                }
+            }
+
+            await yieldToHost();
         }
 
         return { trappedCount, trapSizes };
@@ -138,12 +193,12 @@ class TrapEngine {
      * @returns {number} Total pixels added
      * @private
      */
-    static _dilateMaskInto(mask, darkerMask, iterations, width, height) {
+    static _dilateMaskInto(mask, darkerMask, iterations, width, height, sharedSnapshot = null) {
         const pixelCount = width * height;
         let totalAdded = 0;
 
-        // Snapshot buffer for double-buffering
-        const snapshot = new Uint8Array(pixelCount);
+        // Snapshot buffer for double-buffering (reuse caller buffer when provided)
+        const snapshot = sharedSnapshot || new Uint8Array(pixelCount);
 
         for (let iter = 0; iter < iterations; iter++) {
             // Take snapshot of current mask state
@@ -199,7 +254,7 @@ class TrapEngine {
      * @returns {{zones: Array<Uint8Array>, trapSizes: Array} | null} null if no trapping occurs
      */
     static computeTrapZones(masks, labPalette, width, height, maxTrapPixels) {
-        if (maxTrapPixels <= 0 || !masks || masks.length === 0) return null;
+        if (!Number.isFinite(maxTrapPixels) || maxTrapPixels <= 0 || !masks || !labPalette || masks.length === 0 || masks.length < labPalette.length) return null;
 
         const cloned = masks.map(m => new Uint8Array(m));
         const result = TrapEngine.applyTrapping(cloned, labPalette, width, height, maxTrapPixels);
