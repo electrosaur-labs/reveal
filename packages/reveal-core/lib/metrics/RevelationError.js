@@ -328,13 +328,13 @@ const RevelationError = {
      * @param {Object} [options]
      * @param {number} [options.edgeSurvival] - Precomputed edgeSurvival (0-1) to avoid rescanning
      * @param {Array<{L:number, a:number, b:number}>} [options.paletteLab] - Printed ink palette in perceptual Lab
-     * @returns {{ infoRetained: number, vocabR2: number, sectorRetention: number, keptSectors: number, sourceSectors: number, edgeSurvival: number, activeScreens: number }}
+     * @returns {{ infoRetained: number, vocabR2: number, sectorRetention: number, neutralLR2: number, keptSectors: number, sourceSectors: number, edgeSurvival: number, activeScreens: number }}
      */
     informationRetained16(labPixels, colorIndices, paletteCount, width, height, options) {
         const N = width * height;
         if (N <= 0 || !labPixels || !colorIndices) {
             return {
-                infoRetained: 0, vocabR2: 0, sectorRetention: 0,
+                infoRetained: 0, vocabR2: 0, sectorRetention: 0, neutralLR2: 0,
                 keptSectors: 0, sourceSectors: 0, edgeSurvival: 0, activeScreens: 0
             };
         }
@@ -362,6 +362,14 @@ const RevelationError = {
         const cellSector = new Map();
         const czCount = new Map();
 
+        // Multi-tone neutral lightness fidelity tracking (color-aware mode):
+        // Prevents separations that crush a multi-tone gray/white subject into
+        // one flat mid-gray slab (or tint neutral areas) from outranking accurate ones.
+        let neutralCnt = 0;
+        let neutralSumL = 0;
+        let neutralSumLSq = 0;
+        let neutralSse = 0;
+
         for (let i = 0; i < N; i++) {
             const off = i * 3;
             const L = labPixels[off] * L_SCALE;
@@ -385,6 +393,15 @@ const RevelationError = {
                 sec = hue >= 360 ? 11 : (hue / 30) | 0;
                 secCnt[sec]++;
                 secChromaSum[sec] += C;
+            } else if (colorAware) {
+                neutralCnt++;
+                neutralSumL += L;
+                neutralSumLSq += L * L;
+                const ink = (z < paletteLab.length && paletteLab[z]) ? paletteLab[z] : null;
+                const dL = ink ? (L - ink.L) : L;
+                const inkC2 = ink ? (ink.a * ink.a + ink.b * ink.b) : 0;
+                // Penalize both lightness collapse and chromatic tinting of neutral areas
+                neutralSse += dL * dL + 0.5 * Math.max(0, inkC2 - CHROMA_GATE_SQ);
             }
 
             const bL = (L * 0.25) | 0;
@@ -578,16 +595,50 @@ const RevelationError = {
             ? options.edgeSurvival
             : this.edgeSurvival16(labPixels, colorIndices, width, height, options).edgeSurvival;
 
-        const infoRetained = sourceSectors > 0
-            ? colorAware
-                ? 100 * (0.45 * vocabR2 + 0.40 * sectorRetention + 0.15 * edgeVal)
-                : 100 * (0.45 * vocabR2 + 0.30 * sectorRetention + 0.25 * edgeVal)
-            : 100 * (0.65 * vocabR2 + 0.35 * edgeVal);
+        // Neutral tonal retention (color-aware only): activates when >=15% of pixels
+        // are neutral AND span meaningful lightness variance (σL >= 12, e.g. white sky
+        // + corrugated gray tin + dark wood). Scales weight smoothly with neutral area.
+        const neutralFrac = N > 0 ? neutralCnt / N : 0;
+        let neutralLR2 = 1;
+        let hasMultiToneNeutrals = false;
+        if (colorAware && neutralCnt >= 10 && neutralFrac >= 0.15) {
+            const nMeanL = neutralSumL / neutralCnt;
+            const nVarL = Math.max(0, (neutralSumLSq / neutralCnt) - nMeanL * nMeanL);
+            if (Math.sqrt(nVarL) >= 12) {
+                hasMultiToneNeutrals = true;
+                const nSst = nVarL * neutralCnt;
+                neutralLR2 = nSst > 1e-6 ? Math.max(0, Math.min(1, 1 - neutralSse / nSst)) : 1;
+            }
+        }
+
+        let infoRetained;
+        if (sourceSectors > 0) {
+            if (colorAware) {
+                const base = 0.45 * vocabR2 + 0.40 * sectorRetention + 0.15 * edgeVal;
+                if (hasMultiToneNeutrals) {
+                    const wN = Math.min(0.25, 0.10 + 0.35 * neutralFrac);
+                    infoRetained = 100 * (wN * neutralLR2 + (1 - wN) * base);
+                } else {
+                    infoRetained = 100 * base;
+                }
+            } else {
+                infoRetained = 100 * (0.45 * vocabR2 + 0.30 * sectorRetention + 0.25 * edgeVal);
+            }
+        } else {
+            const base = 0.65 * vocabR2 + 0.35 * edgeVal;
+            if (colorAware && hasMultiToneNeutrals) {
+                const wN = Math.min(0.25, 0.10 + 0.35 * neutralFrac);
+                infoRetained = 100 * (wN * neutralLR2 + (1 - wN) * base);
+            } else {
+                infoRetained = 100 * base;
+            }
+        }
 
         return {
             infoRetained: parseFloat(infoRetained.toFixed(1)),
             vocabR2: parseFloat((100 * vocabR2).toFixed(1)),
             sectorRetention: parseFloat((100 * sectorRetention).toFixed(1)),
+            neutralLR2: parseFloat((100 * neutralLR2).toFixed(1)),
             keptSectors,
             sourceSectors,
             edgeSurvival: parseFloat((100 * edgeVal).toFixed(1)),

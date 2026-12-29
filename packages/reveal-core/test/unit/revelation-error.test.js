@@ -462,7 +462,7 @@ describe('RevelationError', () => {
             expect(wrongHue.sourceSectors).toBe(1);
             expect(wrongHue.keptSectors).toBe(0);
             expect(wrongHue.sectorRetention).toBe(0);
-            expect(wrongHue.infoRetained).toBeLessThan(good.infoRetained - 35);
+            expect(wrongHue.infoRetained).toBeLessThan(good.infoRetained - 25);
         });
     });
 });

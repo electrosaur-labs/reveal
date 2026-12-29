@@ -185,22 +185,36 @@ class RevealMk20Engine {
         let adjustedMedianCutTarget = medianCutTarget;
 
         if (neutralSovereigntyThreshold > 0 && !grayscaleOnly) {
-            let neutralSumL = 0, neutralSumA = 0, neutralSumB = 0, neutralCount = 0, chromaticCount = 0;
+            let neutralSumL = 0, neutralSumLSq = 0, neutralSumA = 0, neutralSumB = 0, neutralCount = 0, chromaticCount = 0;
 
             for (let i = 0; i < nonPreservedLabPixels.length; i += 3) {
+                const L = nonPreservedLabPixels[i];
                 const a = nonPreservedLabPixels[i + 1], b = nonPreservedLabPixels[i + 2];
                 if (Math.sqrt(a * a + b * b) < neutralSovereigntyThreshold) {
-                    neutralSumL += nonPreservedLabPixels[i];
+                    neutralSumL += L;
+                    neutralSumLSq += L * L;
                     neutralSumA += a; neutralSumB += b; neutralCount++;
                 } else {
                     chromaticCount++;
                 }
             }
 
-            const neutralFraction = neutralCount / (neutralCount + chromaticCount);
-            if (neutralCount > 0 && chromaticCount > 0 && neutralFraction > 0.20) {
+            const totalNonPreserved = neutralCount + chromaticCount;
+            const neutralFraction = totalNonPreserved > 0 ? neutralCount / totalNonPreserved : 0;
+            const neutralMeanL = neutralCount > 0 ? neutralSumL / neutralCount : 0;
+            const neutralLStdDev = neutralCount > 0
+                ? Math.sqrt(Math.max(0, (neutralSumLSq / neutralCount) - neutralMeanL * neutralMeanL))
+                : 0;
+
+            // Only collapse neutrals to 1 sovereign slot when they form a genuinely
+            // flat backdrop (σL < 12). Multi-tone neutral subjects (e.g. corrugated
+            // gray metal + dark wood + bright sky) must stay in Wu so they receive
+            // distinct dark/mid/light neutral inks instead of one flat mid-gray slab.
+            const NEUTRAL_FLAT_STD_MAX = 12.0;
+
+            if (neutralCount > 0 && chromaticCount > 0 && neutralFraction > 0.20 && neutralLStdDev < NEUTRAL_FLAT_STD_MAX) {
                 sovereignNeutralCentroid = {
-                    L: neutralSumL / neutralCount,
+                    L: neutralMeanL,
                     a: neutralSumA / neutralCount,
                     b: neutralSumB / neutralCount
                 };
@@ -217,7 +231,9 @@ class RevealMk20Engine {
                 }
                 medianCutPixels = chromaticPixels;
                 adjustedMedianCutTarget = Math.max(1, medianCutTarget - 1);
-                logger.log(`[Mk2.0] Neutral sovereignty: ${(neutralFraction * 100).toFixed(1)}% neutral → 1 neutral slot + ${adjustedMedianCutTarget} chromatic slots`);
+                logger.log(`[Mk2.0] Neutral sovereignty: ${(neutralFraction * 100).toFixed(1)}% neutral (σL=${neutralLStdDev.toFixed(1)}) → 1 neutral slot + ${adjustedMedianCutTarget} chromatic slots`);
+            } else if (neutralCount > 0 && chromaticCount > 0 && neutralFraction > 0.20) {
+                logger.log(`[Mk2.0] Neutral sovereignty bypassed: ${(neutralFraction * 100).toFixed(1)}% neutral has multi-tone spread (σL=${neutralLStdDev.toFixed(1)} >= ${NEUTRAL_FLAT_STD_MAX})`);
             }
         }
 
