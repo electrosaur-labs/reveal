@@ -216,6 +216,7 @@ class SessionState extends EventEmitter {
 
         const allArchetypes = Reveal.ArchetypeLoader.loadArchetypes();
         const archetypes = allArchetypes.filter(a => {
+            if (!ScoringManager.STUDIO_ARCHETYPE_IDS.has(a.id)) return false;
             const cm = a.parameters && a.parameters.colorMode;
             return cm !== 'bw' && cm !== 'grayscale';
         });
@@ -262,10 +263,6 @@ class SessionState extends EventEmitter {
             minVolume: cfg.minVolume !== undefined ? cfg.minVolume : baseKnobs.minVolume
         });
 
-        const chameleonQuality = await this.proxyEngine.getPaletteWithQuality(this._chameleonConfig, knobsFor(this._chameleonConfig));
-        this._scoring.setArchetypeDeltaE('dynamic_interpolator', chameleonQuality.meanDeltaE);
-        this._scoring.setArchetypeInfo('dynamic_interpolator', chameleonQuality);
-
         const distilledConfig = Reveal.generateConfigurationDistilled(this.imageDNA);
         const distilledQuality = await this.proxyEngine.getPaletteWithQuality(distilledConfig, knobsFor(distilledConfig));
         this._scoring.setArchetypeDeltaE('distilled', distilledQuality.meanDeltaE);
@@ -280,7 +277,6 @@ class SessionState extends EventEmitter {
 
         const allScores = this._scoring.getAllArchetypeScores();
         const synthQualities = {
-            dynamic_interpolator: chameleonQuality,
             distilled: distilledQuality,
             salamander: salamanderQuality
         };

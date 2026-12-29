@@ -28,48 +28,33 @@ describe('getAllArchetypeScores', () => {
         expect(sm.getAllArchetypeScores()).toEqual([]);
     });
 
-    it('returns ranked scores with group field on real archetypes', () => {
+    it('returns the curated 12-archetype Studio Set with group field on real archetypes', () => {
         const sm = createScoring();
         const scores = sm.getAllArchetypeScores();
-        const PSEUDO_IDS = new Set(['dynamic_interpolator', 'distilled', 'salamander']);
+        const PSEUDO_IDS = new Set(['distilled', 'salamander']);
 
-        expect(scores.length).toBeGreaterThan(0);
+        expect(scores.length).toBe(12);
         for (const s of scores) {
             expect(s).toHaveProperty('id');
             expect(s).toHaveProperty('score');
-            // Real archetypes have _group; pseudo-archetypes don't
             if (!PSEUDO_IDS.has(s.id)) {
+                expect(ScoringManager.STUDIO_ARCHETYPE_IDS.has(s.id)).toBe(true);
                 expect(s).toHaveProperty('_group');
             }
         }
     });
 
-    it('injects Chameleon, Distilled, and Salamander pseudo-archetypes', () => {
+    it('injects Distilled and Salamander pseudo-archetypes (and excludes retired Chameleon/duplicates)', () => {
         const sm = createScoring();
         const scores = sm.getAllArchetypeScores();
 
         const ids = scores.map(s => s.id);
-        expect(ids).toContain('dynamic_interpolator');
         expect(ids).toContain('distilled');
         expect(ids).toContain('salamander');
-    });
-
-    it('Chameleon score is between 30 and 85', () => {
-        const sm = createScoring();
-        const scores = sm.getAllArchetypeScores();
-        const chameleon = scores.find(s => s.id === 'dynamic_interpolator');
-
-        expect(chameleon.score).toBeGreaterThanOrEqual(30);
-        expect(chameleon.score).toBeLessThanOrEqual(85);
-    });
-
-    it('Distilled is placed right after Chameleon', () => {
-        const sm = createScoring();
-        const scores = sm.getAllArchetypeScores();
-        const chameleonIdx = scores.findIndex(s => s.id === 'dynamic_interpolator');
-        const distilledIdx = scores.findIndex(s => s.id === 'distilled');
-
-        expect(distilledIdx).toBe(chameleonIdx + 1);
+        expect(ids).not.toContain('dynamic_interpolator');
+        expect(ids).not.toContain('old_master');
+        expect(ids).not.toContain('detail_recovery');
+        expect(ids).not.toContain('vivid_photo');
     });
 
     it('Salamander is placed right after Distilled', () => {
@@ -78,6 +63,7 @@ describe('getAllArchetypeScores', () => {
         const distilledIdx = scores.findIndex(s => s.id === 'distilled');
         const salamanderIdx = scores.findIndex(s => s.id === 'salamander');
 
+        expect(distilledIdx).toBe(0);
         expect(salamanderIdx).toBe(distilledIdx + 1);
     });
 
@@ -85,7 +71,7 @@ describe('getAllArchetypeScores', () => {
         const sm = createScoring();
         const scores = sm.getAllArchetypeScores();
 
-        for (const id of ['dynamic_interpolator', 'distilled', 'salamander']) {
+        for (const id of ['distilled', 'salamander']) {
             const entry = scores.find(s => s.id === id);
             expect(entry._synthetic).toBeDefined();
             expect(entry._synthetic.name).toBeTruthy();
@@ -102,7 +88,6 @@ describe('selectEagerSet', () => {
         const scores = sm.getAllArchetypeScores();
         const eager = sm.selectEagerSet(scores);
 
-        expect(eager.has('dynamic_interpolator')).toBe(true);
         expect(eager.has('distilled')).toBe(true);
         expect(eager.has('salamander')).toBe(true);
     });

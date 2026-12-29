@@ -10,6 +10,27 @@ const EventEmitter = require('./EventEmitter');
 const Reveal = require('@electrosaur-labs/core');
 const logger = Reveal.logger;
 
+/**
+ * Curated 10-archetype JSON Studio Set (+ Distilled & Salamander = 12 total).
+ * Empirically pruned from 27 color archetypes by pairwise ΔE clustering across
+ * real fixtures (horse, jethro, HDR, IMG_3739): eliminates exact/near-exact
+ * duplicates (Dark Portrait = Old Master, Detail Recovery = Painterly,
+ * Vivid Photo ≈ Vivid Poster, Minkler ≈ Spot Color) for ~2.3x faster startup
+ * and a clean, orthogonal carousel. Legacy JSONs remain on disk for reveal-core.
+ */
+const STUDIO_ARCHETYPE_IDS = new Set([
+    'golden_hour',
+    'saturated_max',
+    'full_spectrum',
+    'sunlit',
+    'minkler',
+    'neon',
+    'everyday_photo',
+    'cool_recovery',
+    'pastel',
+    'film_noir'
+]);
+
 class ScoringManager extends EventEmitter {
 
     constructor() {
@@ -107,6 +128,7 @@ class ScoringManager extends EventEmitter {
 
         const allArchetypes = Reveal.ArchetypeLoader.loadArchetypes();
         const archetypes = allArchetypes.filter(a => {
+            if (!STUDIO_ARCHETYPE_IDS.has(a.id)) return false;
             const cm = a.parameters && a.parameters.colorMode;
             return cm !== 'bw' && cm !== 'grayscale';
         });
@@ -120,7 +142,6 @@ class ScoringManager extends EventEmitter {
             s._group = arch ? (arch.group || 'all') : 'all';
         }
 
-        this._injectChameleon(scores);
         this._injectDistilled(scores);
         this._injectSalamander(scores);
         return scores;
@@ -212,7 +233,7 @@ class ScoringManager extends EventEmitter {
 
         // Skip pseudo-archetypes already scored during Phase 2.
         // If eagerSet provided, only score IDs in the eager set (tier-1).
-        const PHASE2_IDS = new Set(['dynamic_interpolator', 'distilled', 'salamander']);
+        const PHASE2_IDS = new Set(['distilled', 'salamander']);
         const eagerSlice = allScores
             .filter(s => !PHASE2_IDS.has(s.id) && (!eagerSet || eagerSet.has(s.id)));
         const total = eagerSlice.length;
@@ -377,4 +398,5 @@ class ScoringManager extends EventEmitter {
     }
 }
 
+ScoringManager.STUDIO_ARCHETYPE_IDS = STUDIO_ARCHETYPE_IDS;
 module.exports = ScoringManager;
