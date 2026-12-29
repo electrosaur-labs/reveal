@@ -26,6 +26,7 @@ const {
     cie76WeightedSquaredInline16,
     cie94SquaredInline16,
     preparePaletteChroma16,
+    SNAP_THRESHOLD_SQ_16,
     LAB16_AB_NEUTRAL
 } = require('../../lib/color/LabDistance');
 
@@ -588,6 +589,17 @@ describe('LabDistance', () => {
             const dL_w = cie76WeightedSquaredInline16(base.L, base.a, base.b, shiftL.L, shiftL.a, shiftL.b);
             const dA_w = cie76WeightedSquaredInline16(base.L, base.a, base.b, shiftA.L, shiftA.a, shiftA.b);
             expect(dL_w / dA_w).toBeCloseTo(1.0, 2);
+
+            // CIE94 16-bit must also treat 10 Lab units of ΔL equally to 10 Lab units of Δa on neutral ref
+            const neutralChroma = preparePaletteChroma16([base])[0];
+            const dL_94 = cie94SquaredInline16(shiftL.L, shiftL.a, shiftL.b, base.L, base.a, base.b, neutralChroma);
+            const dA_94 = cie94SquaredInline16(shiftA.L, shiftA.a, shiftA.b, base.L, base.a, base.b, neutralChroma);
+            expect(dL_94 / dA_94).toBeCloseTo(1.0, 2);
+
+            // SNAP_THRESHOLD_SQ_16 invariant: must stay below ΔE 1.5 (not 3.31 from unscaled L!)
+            const shift15 = labTo16(61.5, 0, 0);
+            const d15 = cie76SquaredInline16(base.L, base.a, base.b, shift15.L, shift15.a, shift15.b);
+            expect(SNAP_THRESHOLD_SQ_16).toBeLessThan(d15);
 
             // Regression: mid-tone blue sky (50, 0, -35) must be closer to white (100, 0, 0) than to pink (41.8, 70.4, 3.8)
             const sky = labTo16(50, 0, -35);

@@ -829,12 +829,18 @@ class SessionState extends EventEmitter {
             : withAdded;
 
         let consolidationMerges = null;
-        if (this.paletteOverrides.size > 0) {
-            const EditedSet = new Set(this.paletteOverrides.keys());
-            const merges = Reveal.engines.PaletteOps.consolidateNearDuplicates(palette, EditedSet);
+        if (this.rawOverrides.size > 0) {
+            const deadSlots = new Set([...this.deletedColors, ...this._mergeSourceIndices()]);
+            const EditedSet = new Set();
+            for (const idx of this.rawOverrides.keys()) {
+                if (!deadSlots.has(idx)) EditedSet.add(idx);
+            }
+            const merges = Reveal.engines.PaletteOps.consolidateNearDuplicates(palette, EditedSet, 3.0, deadSlots);
             if (Object.keys(merges).length > 0) {
                 consolidationMerges = merges;
-                for (const [src, tgt] of Object.entries(merges)) mergeRemap[parseInt(src)] = tgt;
+                for (const [src, tgt] of Object.entries(merges)) {
+                    if (!deadSlots.has(tgt)) mergeRemap[parseInt(src, 10)] = tgt;
+                }
             }
         }
 

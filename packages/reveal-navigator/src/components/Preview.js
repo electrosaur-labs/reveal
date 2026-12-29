@@ -248,9 +248,9 @@ class Preview {
 
             // If a color is highlighted, regenerate isolation preview from updated separation
             const highlightIdx = this._session.state.highlightColorIndex;
-            if (highlightIdx === -2 && this._session._ghostLabColor) {
+            if (highlightIdx === -2 && this._session.ghostLabColor) {
                 // Suggestion ghost active — regenerate from stored Lab color
-                const ghostBuf = this._session.generateSuggestionGhostPreview(this._session._ghostLabColor, this._session._ghostMode);
+                const ghostBuf = this._session.generateSuggestionGhostPreview(this._session.ghostLabColor, this._session.ghostMode);
                 if (ghostBuf) {
                     this._renderBuffer(ghostBuf, this._dimensions.width, this._dimensions.height);
                 } else {

@@ -519,12 +519,12 @@ function calculateEntropyScoreLab(labData, width, height, sampleRate = 4) {
  * @returns {void} Modifies labData in place
  */
 function applyBilateralFilterLab(labData, width, height, radius = 4, sigmaR = 3000) {
-    // sigmaR is expected to be in 16-bit units (0-32768 range)
-    // Caller provides appropriate value based on bit depth:
-    // - 16-bit source: sigmaR = 5000 (~15% of L range, smooths 10-20% noise)
-    // - 8-bit source: sigmaR = 3000 (more conservative for compression artifacts)
-    // NO internal scaling - caller is responsible for providing correct units
-    const sigmaR2x2 = 2 * sigmaR * sigmaR;
+    // Caller provides sigmaR in 16-bit L units (0-32768, e.g. 5000 ≈ ΔL 15.3, 3000 ≈ ΔL 9.2).
+    // Normalize both dL and sigmaR by L16_TO_AB16 (128 / 327.68 = 0.390625) so L, a, and b
+    // share the identical 128-units/Lab perceptual scale without softening L-edge preservation.
+    const L16_TO_AB16 = 0.390625;
+    const effectiveSigmaR = sigmaR * L16_TO_AB16;
+    const sigmaR2x2 = 2 * effectiveSigmaR * effectiveSigmaR;
 
     // Pre-compute exponent lookup table for range weighting
     // Quantize L differences to 256 buckets for LUT (covers typical differences)
@@ -554,8 +554,10 @@ function applyBilateralFilterLab(labData, width, height, radius = 4, sigmaR = 30
     // Clone original for reading
     const original = new Uint16Array(labData);
 
-    // Spatial stepping based on radius for performance
+    // Spatial stepping based on radius for performance.
+    // Anchor loop at an even multiple of `step` so (dy=0, dx=0) center pixel is ALWAYS sampled.
     const step = radius > 3 ? 2 : 1;
+    const startOffset = -Math.floor(radius / step) * step;
 
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
@@ -567,12 +569,12 @@ function applyBilateralFilterLab(labData, width, height, radius = 4, sigmaR = 30
             let sumL = 0, sumA = 0, sumB = 0;
             let weightSum = 0;
 
-            // Neighborhood iteration with stepping
-            for (let dy = -radius; dy <= radius; dy += step) {
+            // Neighborhood iteration with stepping (always includes center 0,0)
+            for (let dy = startOffset; dy <= radius; dy += step) {
                 const ny = y + dy;
                 if (ny < 0 || ny >= height) continue;
 
-                for (let dx = -radius; dx <= radius; dx += step) {
+                for (let dx = startOffset; dx <= radius; dx += step) {
                     const nx = x + dx;
                     if (nx < 0 || nx >= width) continue;
 
@@ -581,9 +583,8 @@ function applyBilateralFilterLab(labData, width, height, radius = 4, sigmaR = 30
                     const nA = original[nIdx + 1];
                     const nB = original[nIdx + 2];
 
-                    // PATENT-READY: 3D Lab distance for range weighting
-                    // This ensures chromatic noise (a/b channels) is also filtered
-                    const dL = centerL - nL;
+                    // Perceptually balanced 3D Lab distance (L normalized to 128-unit a/b scale)
+                    const dL = (centerL - nL) * L16_TO_AB16;
                     const dA = centerA - nA;
                     const dB = centerB - nB;
                     const colorDist = Math.sqrt(dL * dL + dA * dA + dB * dB);

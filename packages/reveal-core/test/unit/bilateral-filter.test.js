@@ -536,5 +536,45 @@ describe('BilateralFilter', () => {
             // its window — this ONLY holds with real spatial decay.
             expect(shiftAtCenter).toBeGreaterThan(shiftNearEdge * 2);
         });
+
+        test('odd radius=5 (step=2) still samples the center pixel (0,0) and preserves an isolated high-contrast pixel', () => {
+            const width = 15, height = 15;
+            const labData = new Uint16Array(width * height * 3);
+            for (let i = 0; i < labData.length; i += 3) {
+                labData[i] = 30000;     // bright field
+                labData[i + 1] = 16384;
+                labData[i + 2] = 16384;
+            }
+            // Isolated dark pixel at (7,7) — if (0,0) is skipped, it gets wiped to ~30000
+            const cIdx = (7 * width + 7) * 3;
+            labData[cIdx] = 2000;
+
+            BilateralFilter.applyBilateralFilterLab(labData, width, height, 5, 3000);
+
+            expect(labData[cIdx]).toBeLessThan(8000);
+        });
+
+        test('preserves a realistic ΔL=25 step edge at sigmaR=5000 without softening L-range sigma', () => {
+            const width = 15, height = 15;
+            const labData = new Uint16Array(width * height * 3);
+            const leftL = Math.round((35 / 100) * 32768);   // L=35
+            const rightL = Math.round((60 / 100) * 32768);  // L=60 (ΔL=25)
+            for (let y = 0; y < height; y++) {
+                for (let x = 0; x < width; x++) {
+                    const idx = (y * width + x) * 3;
+                    labData[idx] = x < 7 ? leftL : rightL;
+                    labData[idx + 1] = 16384;
+                    labData[idx + 2] = 16384;
+                }
+            }
+
+            BilateralFilter.applyBilateralFilterLab(labData, width, height, 3, 5000);
+
+            // Adjacent pixels directly across the step edge (x=6 vs x=7) must retain >70% of the ΔL=25 step
+            // (without scaling effectiveSigmaR, retention collapses to ~35%)
+            const edgeLeft = labData[(7 * width + 6) * 3];
+            const edgeRight = labData[(7 * width + 7) * 3];
+            expect(edgeRight - edgeLeft).toBeGreaterThan((rightL - leftL) * 0.70);
+        });
     });
 });

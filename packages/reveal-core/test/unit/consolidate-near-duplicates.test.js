@@ -104,5 +104,15 @@ describe('PaletteOps.consolidateNearDuplicates', () => {
             expect(result[1]).toBe(0);
             expect(result[2]).toBe(0);
         });
+
+        test('never targets an excluded (already merged/deleted) slot — prevents 2-cycles in mergeRemap', () => {
+            const palette = [
+                { L: 20, a: 0, b: 0 },     // 0
+                { L: 50, a: 10, b: 20 },   // 1: live overridden target
+                { L: 50, a: 10, b: 20 },   // 2: already merged into 1 (excluded target)
+            ];
+            const result = consolidate(palette, new Set([1]), 3.0, new Set([2]));
+            expect(result).toEqual({});
+        });
     });
 });

@@ -561,7 +561,7 @@ function initPlugin() {
             const overlay = document.getElementById('processing-overlay');
             if (overlay) overlay.classList.remove('visible');
             _hideProgress();
-            _showError(err.message || 'An unknown error occurred', err.stack);
+            showErrorDialog('Update Failed', (err && err.message) ? err.message : String(err || 'An unknown error occurred'));
         });
 
         // ─── Black Snap (preprocessing — load-time only) ─────────
@@ -605,7 +605,7 @@ function initPlugin() {
                 // No document loaded yet — nothing to reread, just set the
                 // value for the next initial load.
                 if (sessionState.proxyEngine) {
-                    ingestActiveDocument(true);
+                    ingestActiveDocument(true, { isInternalReread: true });
                 }
             });
         }
@@ -636,7 +636,7 @@ function initPlugin() {
                 // Only matters (and only worth a reread) if Black Snap is
                 // actually on — otherwise just store it for next time.
                 if (sessionState.proxyEngine && sessionState.state.blackSnap) {
-                    ingestActiveDocument(true);
+                    ingestActiveDocument(true, { isInternalReread: true });
                 }
             });
         }

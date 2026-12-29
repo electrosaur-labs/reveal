@@ -127,15 +127,26 @@ class ProductionWorker {
 
             let rawPixels, actualWidth, actualHeight;
             if (pixelData.imageData) {
-                actualWidth = pixelData.imageData.width;
-                actualHeight = pixelData.imageData.height;
-                rawPixels = await pixelData.imageData.getData({ chunky: true });
+                try {
+                    actualWidth = pixelData.imageData.width;
+                    actualHeight = pixelData.imageData.height;
+                    rawPixels = await pixelData.imageData.getData({ chunky: true });
+                } finally {
+                    if (typeof pixelData.imageData.dispose === 'function') {
+                        pixelData.imageData.dispose();
+                    }
+                }
             } else if (pixelData.pixels) {
                 actualWidth = docWidth;
                 actualHeight = docHeight;
                 rawPixels = pixelData.pixels;
             } else {
                 throw new Error('Unexpected pixel data format');
+            }
+
+            const expectedLength = actualWidth * actualHeight * 3;
+            if (rawPixels.length !== expectedLength) {
+                throw new Error(`Unexpected Lab buffer length: got ${rawPixels.length}, expected ${expectedLength} (${actualWidth}x${actualHeight}x3)`);
             }
 
             // rawPixels is already native 16-bit Lab (Uint16Array, 0-32768 encoding)
@@ -158,8 +169,8 @@ class ProductionWorker {
                 logger.log(`[ProductionWorker] Black snap: ${snapResult.snappedPixels} px (${snapResult.snappedPercent.toFixed(2)}%), radius=${snapResult.radiusPx}px, lMax=${prodConfig.blackSnapLMax}`);
             }
 
-            // ── Step 1b: Bilateral filter (matches proxy preprocessing) ──
-            const preprocessing = prodConfig.preprocessingIntensity || 'off';
+            // ── Step 1b: Bilateral filter (matches proxy preprocessing default 'auto') ──
+            const preprocessing = prodConfig.preprocessingIntensity !== undefined ? prodConfig.preprocessingIntensity : 'auto';
             if (preprocessing !== 'off' && preprocessing !== 'none') {
                 const BilateralFilter = Reveal.BilateralFilter;
                 const isHeavy = preprocessing === 'heavy';
@@ -525,9 +536,9 @@ class ProductionWorker {
         }
 
         // ── Apply shadowClamp BEFORE Rule-of-N (shared with ProxyEngine) ──
-        // Uses tonal-aware edge erosion so sub-floor chips are swept by Rule-of-N below.
+        // Uses async tonal-aware edge erosion so 20MP+ documents never trigger UXP host aborts.
         if (shadowClamp > 0) {
-            MechanicalKnobs.applyShadowClamp(masks, colorIndices, labPalette, width, height, shadowClamp);
+            await MechanicalKnobs.applyShadowClampAsync(masks, colorIndices, labPalette, width, height, shadowClamp);
         }
 
         // ── Rule of 7 (Rule of N): physical floor on committed output when mesh awareness is on ──
@@ -602,6 +613,7 @@ class ProductionWorker {
             "_target": [{ "_ref": "layer" }],
             "name": "__PROTECTIVE__"
         }], {});
+        const protectiveLayerID = doc.activeLayers[0].id;
 
         // STEP 2: Create temporary raster layer to hold mask data
         await action.batchPlay([{
@@ -632,13 +644,15 @@ class ProductionWorker {
             colorProfile: "sRGB IEC61966-2.1"
         });
 
-        await imaging.putPixels({
-            layerID: tempLayer.id,
-            imageData: imageData,
-            replace: true
-        });
-
-        imageData.dispose();
+        try {
+            await imaging.putPixels({
+                layerID: tempLayer.id,
+                imageData: imageData,
+                replace: true
+            });
+        } finally {
+            if (typeof imageData.dispose === 'function') imageData.dispose();
+        }
 
         // STEP 4: Load temp layer's TRANSPARENCY as selection
         await action.batchPlay([{
@@ -651,37 +665,41 @@ class ProductionWorker {
             }
         }], {});
 
-        // STEP 5: Delete temp layer and protective layer
+        // STEP 5: Delete temp layer and protective layer by ID
         await action.batchPlay([
             { "_obj": "delete", "_target": [{ "_ref": "layer", "_id": tempLayerID }] },
-            { "_obj": "delete", "_target": [{ "_ref": "layer", "_name": "__PROTECTIVE__" }] }
+            { "_obj": "delete", "_target": [{ "_ref": "layer", "_id": protectiveLayerID }] }
         ], {});
 
-        // STEP 6: Create Fill Layer + mask using revealSelection
+        // STEP 6: Create Fill Layer + mask using revealSelection (clamped to Photoshop Lab bounds)
+        const clampedL = Math.max(0, Math.min(100, labColor.L));
+        const clampedA = Math.max(-128, Math.min(127, labColor.a));
+        const clampedB = Math.max(-128, Math.min(127, labColor.b));
         await action.batchPlay([
             {
                 "_obj": "make",
-                "target": { "_ref": "contentLayer" },
+                "_target": [{ "_ref": "contentLayer" }],
                 "using": {
                     "_obj": "contentLayer",
                     "type": {
                         "_obj": "solidColorLayer",
                         "color": {
                             "_obj": "labColor",
-                            "luminance": labColor.L,
-                            "a": labColor.a,
-                            "b": labColor.b
+                            "luminance": clampedL,
+                            "a": clampedA,
+                            "b": clampedB
                         }
                     }
                 }
             },
             {
                 "_obj": "make",
-                "new": { "_class": "mask" },
+                "_target": [{ "_ref": "channel", "_enum": "channel", "_value": "mask" }],
+                "new": { "_class": "channel" },
                 "at": { "_ref": "layer", "_enum": "ordinal", "_value": "targetEnum" },
                 "using": { "_enum": "userMaskEnabled", "_value": "revealSelection" }
             }
-        ], { "synchronousExecution": true });
+        ], {});
 
         const createdLayer = doc.activeLayers[0];
         createdLayer.name = name;
@@ -708,14 +726,15 @@ class ProductionWorker {
 
         const tempLayer = doc.activeLayers[0];
 
-        // STEP 2: Write RGBA data with mask as alpha (16-bit scaled)
+        // STEP 2: Write RGBA data with mask as alpha (full 0..32768 Photoshop 16-bit range)
         const rgbaData = new Uint16Array(width * height * 4);
         for (let i = 0; i < width * height; i++) {
             const idx = i * 4;
+            const m = mask[i];
             rgbaData[idx] = 32768;         // R = white
             rgbaData[idx + 1] = 32768;     // G = white
             rgbaData[idx + 2] = 32768;     // B = white
-            rgbaData[idx + 3] = mask[i] * 128; // Scale 0-255 → 0-32768
+            rgbaData[idx + 3] = m === 255 ? 32768 : Math.round((m * 32768) / 255);
         }
 
         const imageData = await imaging.createImageDataFromBuffer(rgbaData, {
@@ -727,13 +746,15 @@ class ProductionWorker {
             colorProfile: "sRGB IEC61966-2.1"
         });
 
-        await imaging.putPixels({
-            layerID: tempLayer.id,
-            imageData: imageData,
-            replace: true
-        });
-
-        imageData.dispose();
+        try {
+            await imaging.putPixels({
+                layerID: tempLayer.id,
+                imageData: imageData,
+                replace: true
+            });
+        } finally {
+            if (typeof imageData.dispose === 'function') imageData.dispose();
+        }
 
         // STEP 3: Load transparency as selection
         await action.batchPlay([{
@@ -746,7 +767,10 @@ class ProductionWorker {
             }
         }], {});
 
-        // STEP 4: Create fill layer AND mask in SINGLE batchPlay
+        // STEP 4: Create fill layer AND mask in SINGLE batchPlay (clamped to Photoshop Lab bounds)
+        const clampedL = Math.max(0, Math.min(100, labColor.L));
+        const clampedA = Math.max(-128, Math.min(127, labColor.a));
+        const clampedB = Math.max(-128, Math.min(127, labColor.b));
         await action.batchPlay([
             {
                 "_obj": "make",
@@ -757,9 +781,9 @@ class ProductionWorker {
                         "_obj": "solidColorLayer",
                         "color": {
                             "_obj": "labColor",
-                            "luminance": labColor.L,
-                            "a": labColor.a,
-                            "b": labColor.b
+                            "luminance": clampedL,
+                            "a": clampedA,
+                            "b": clampedB
                         }
                     }
                 }

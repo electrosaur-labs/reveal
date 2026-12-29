@@ -710,13 +710,13 @@ class PaletteOps {
      * @param {number} [threshold=3.0] - CIE76 ΔE merge threshold
      * @returns {Object} mergeMap - { editedIndex: targetIndex } for each merged slot
      */
-    static consolidateNearDuplicates(palette, editedIndices, threshold = 3.0) {
+    static consolidateNearDuplicates(palette, editedIndices, threshold = 3.0, excludedTargets = null) {
         if (!palette || palette.length <= 1 || !editedIndices || editedIndices.size === 0) return {};
         const mergeMap = {};
-        const dead = new Set();
+        const dead = new Set(excludedTargets || []);
         const thSq = threshold * threshold;
         for (const ed of editedIndices) {
-            if (dead.has(ed) || ed >= palette.length) continue;
+            if (ed < 0 || ed >= palette.length || dead.has(ed)) continue;
             for (let j = 0; j < palette.length; j++) {
                 if (j === ed || dead.has(j)) continue;
                 const dL = palette[ed].L - palette[j].L;

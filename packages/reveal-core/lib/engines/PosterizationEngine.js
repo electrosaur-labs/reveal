@@ -968,7 +968,8 @@ class PosterizationEngine {
 
                             for (let j = 0; j < paletteLength; j++) {
                                 const target16 = palette16[j];
-                                const dL = rawL - target16.L;
+                                // Normalize 16-bit L (327.68/Lab) onto 16-bit a/b scale (128/Lab)
+                                const dL = (rawL - target16.L) * 0.390625;
                                 const dA = rawA - target16.a;
                                 const dB = rawB - target16.b;
 

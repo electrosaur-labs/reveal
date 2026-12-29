@@ -610,24 +610,22 @@ function preparePaletteChroma16(labPalette16) {
 }
 
 /**
- * Default CIE94 parameters scaled for 16-bit space
+ * Default CIE94 parameters scaled for 16-bit a/b space (128 units per Lab)
  * @constant
  */
 const DEFAULT_CIE94_PARAMS_16 = {
-    k1: 0.000352,  // 0.045 / 128
-    k2: 0.000117   // 0.015 / 128
+    k1: 0.045 / 128,  // 0.0003515625
+    k2: 0.015 / 128   // 0.0001171875
 };
 
 /**
- * Snap threshold in 16-bit² units
+ * Snap threshold in normalized 16-bit a/b² units (128² = 16,384 per ΔE²).
  *
- * Perceptual ΔE = 2.0 → ΔE² = 4.0
- * In 16-bit space with balanced L/a/b contribution:
- * - L contributes: (2.0 * 327.68)² / 3 ≈ 143,000
- * - a,b contribute: (2.0 * 128)² / 3 * 2 ≈ 44,000
- * Total ≈ 187,000 (use 180,000 as conservative threshold)
+ * Perceptual ΔE = 1.3 (just-noticeable difference) → (1.3 × 128)² = 27,689.
+ * Previously 180,000 from pre-normalization unscaled L (which became ΔE 3.31
+ * after normalizing dL by L16_TO_AB16 = 0.390625).
  */
-const SNAP_THRESHOLD_SQ_16 = 180000;
+const SNAP_THRESHOLD_SQ_16 = 27689;
 
 // ============================================================================
 // Exports

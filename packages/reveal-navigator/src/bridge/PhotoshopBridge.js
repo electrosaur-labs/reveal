@@ -119,28 +119,29 @@ class PhotoshopBridge {
             };
         }
 
-        // Read pixels — exact reveal-adobe pattern
-        const pixelData = await core.executeAsModal(async () => {
-            return await imaging.getPixels(getPixelsArgs);
-        }, { commandName: "Navigator: Read Document Pixels" });
-
-        // Extract raw pixel buffer — same two-path pattern as reveal-adobe
-        let rawPixels;
-        let actualWidth, actualHeight;
-
-        if (pixelData.imageData) {
-            actualWidth = pixelData.imageData.width;
-            actualHeight = pixelData.imageData.height;
-            rawPixels = await core.executeAsModal(async () => {
-                return await pixelData.imageData.getData({ chunky: true });
-            }, { commandName: "Navigator: Extract Pixel Data" });
-        } else if (pixelData.pixels) {
-            actualWidth = maxSize ? getPixelsArgs.targetSize.width : docWidth;
-            actualHeight = maxSize ? getPixelsArgs.targetSize.height : docHeight;
-            rawPixels = pixelData.pixels;
-        } else {
+        // Read and extract pixels in a single modal scope, disposing native imageData to prevent C++ heap leaks
+        const { rawPixels, actualWidth, actualHeight } = await core.executeAsModal(async () => {
+            const pixelData = await imaging.getPixels(getPixelsArgs);
+            if (pixelData.imageData) {
+                try {
+                    const w = pixelData.imageData.width;
+                    const h = pixelData.imageData.height;
+                    const data = await pixelData.imageData.getData({ chunky: true });
+                    return { rawPixels: data, actualWidth: w, actualHeight: h };
+                } finally {
+                    if (typeof pixelData.imageData.dispose === 'function') {
+                        pixelData.imageData.dispose();
+                    }
+                }
+            } else if (pixelData.pixels) {
+                return {
+                    rawPixels: pixelData.pixels,
+                    actualWidth: maxSize ? getPixelsArgs.targetSize.width : docWidth,
+                    actualHeight: maxSize ? getPixelsArgs.targetSize.height : docHeight
+                };
+            }
             throw new Error('Unexpected pixel data format from imaging.getPixels');
-        }
+        }, { commandName: "Navigator: Read Document Pixels" });
 
         // Validate channel count (3 channels: L, a, b)
         const expectedPixels = actualWidth * actualHeight * 3;
@@ -197,26 +198,28 @@ class PhotoshopBridge {
             getPixelsArgs.targetSize = targetSize;
         }
 
-        const pixelData = await core.executeAsModal(async () => {
-            return await imaging.getPixels(getPixelsArgs);
-        }, { commandName: "Navigator: Read Tile Pixels" });
-
-        let rawPixels, actualWidth, actualHeight;
-
-        if (pixelData.imageData) {
-            actualWidth = pixelData.imageData.width;
-            actualHeight = pixelData.imageData.height;
-            rawPixels = await core.executeAsModal(async () => {
-                return await pixelData.imageData.getData({ chunky: true });
-            }, { commandName: "Navigator: Extract Tile Data" });
-        } else if (pixelData.pixels) {
-            // When targetSize is used, PS returns downsampled dimensions
-            actualWidth = targetSize ? targetSize.width : (right - left);
-            actualHeight = targetSize ? targetSize.height : (bottom - top);
-            rawPixels = pixelData.pixels;
-        } else {
+        const { rawPixels, actualWidth, actualHeight } = await core.executeAsModal(async () => {
+            const pixelData = await imaging.getPixels(getPixelsArgs);
+            if (pixelData.imageData) {
+                try {
+                    const w = pixelData.imageData.width;
+                    const h = pixelData.imageData.height;
+                    const data = await pixelData.imageData.getData({ chunky: true });
+                    return { rawPixels: data, actualWidth: w, actualHeight: h };
+                } finally {
+                    if (typeof pixelData.imageData.dispose === 'function') {
+                        pixelData.imageData.dispose();
+                    }
+                }
+            } else if (pixelData.pixels) {
+                return {
+                    rawPixels: pixelData.pixels,
+                    actualWidth: targetSize ? targetSize.width : (right - left),
+                    actualHeight: targetSize ? targetSize.height : (bottom - top)
+                };
+            }
             throw new Error('Unexpected pixel data format from imaging.getPixels');
-        }
+        }, { commandName: "Navigator: Read Tile Pixels" });
 
         // rawPixels is already native 16-bit Lab (Uint16Array, 0-32768 encoding)
         return {
