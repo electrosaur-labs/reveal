@@ -12,6 +12,7 @@ const ScoringManager = require('./ScoringManager');
 const SuggestionManager = require('./SuggestionManager');
 const { DIM_COLOR } = require('../utils/pixelProcessing');
 const { consolidatePaletteCoverage } = require('../utils/paletteCoverage');
+const { resolveMergeRemap } = require('../utils/resolveMergeRemap');
 
 const logger = Reveal.logger;
 
@@ -57,6 +58,7 @@ class SessionState extends EventEmitter {
 
         this._paletteSurgery = new PaletteSurgeryManager();
         this._scoring = new ScoringManager();
+        this._sessionGen = 0;
         this._scoring.on('archetypeScored', data => this.emit('archetypeScored', data));
         this._scoring.on('scoringComplete', data => this.emit('scoringComplete', data));
 
@@ -121,6 +123,7 @@ class SessionState extends EventEmitter {
     get ghostMode() { return this._suggestions.ghostMode; }
 
     reset() {
+        this._sessionGen++;
         if (this._debounceTimer) {
             clearTimeout(this._debounceTimer);
             this._debounceTimer = null;
@@ -454,6 +457,10 @@ class SessionState extends EventEmitter {
     async swapArchetype(archetypeId, { skipSurgeryRestore = false, forceFreshBaseline = false } = {}) {
         if (!this.imageDNA || !this.proxyEngine) throw new Error('Not initialized');
         if (this._swapInFlight) { this._swapQueued = archetypeId; return null; }
+        if (this._debounceTimer) {
+            clearTimeout(this._debounceTimer);
+            this._debounceTimer = null;
+        }
         this._swapInFlight = true;
         this._scoring.cancelScoring();
 
@@ -1217,11 +1224,19 @@ class SessionState extends EventEmitter {
 
         let indices = sep.colorIndices;
         if (this.mergeHistory && this.mergeHistory.size > 0) {
-            const remap = new Uint16Array(sep.palette.length);
-            for (let i = 0; i < remap.length; i++) remap[i] = i;
+            const rawRemap = {};
             for (const [target, sources] of this.mergeHistory) {
                 for (const src of sources) {
-                    if (src >= 0 && src < remap.length) remap[src] = target;
+                    if (src >= 0 && src < sep.palette.length) rawRemap[src] = target;
+                }
+            }
+            const resolved = resolveMergeRemap(rawRemap);
+            const remap = new Uint16Array(sep.palette.length);
+            for (let i = 0; i < remap.length; i++) remap[i] = i;
+            for (const [srcStr, target] of Object.entries(resolved)) {
+                const src = Number(srcStr);
+                if (src >= 0 && src < remap.length && target >= 0 && target < remap.length) {
+                    remap[src] = target;
                 }
             }
             const merged = new Uint8Array(indices.length);

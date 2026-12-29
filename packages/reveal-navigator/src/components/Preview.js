@@ -103,14 +103,29 @@ class Preview {
             // Tap: leave toggled (tap again to swap back)
         });
 
-        this._img.addEventListener('pointerleave', () => {
-            // If pointer leaves the image while held, cancel blink
+        const cancelBlink = () => {
             if (this._holdTimer || this._blinkInterval) {
                 this._clearBlinkTimers();
                 this._blinkMode = false;
                 this.showPosterized();
             }
-        });
+        };
+
+        this._img.addEventListener('pointerleave', cancelBlink);
+        this._img.addEventListener('pointercancel', cancelBlink);
+        if (typeof window !== 'undefined') {
+            this._onWindowBlur = cancelBlink;
+            window.addEventListener('blur', this._onWindowBlur);
+        }
+    }
+
+    /** Clean up timers and global window listeners. */
+    destroy() {
+        this._clearBlinkTimers();
+        if (typeof window !== 'undefined' && this._onWindowBlur) {
+            window.removeEventListener('blur', this._onWindowBlur);
+            this._onWindowBlur = null;
+        }
     }
 
     /** @private */
@@ -316,18 +331,14 @@ class Preview {
     }
 
     /**
-     * Show error prominently in the preview area (not just status bar).
+     * Show error non-destructively in status (only replaces placeholder when no preview is visible yet).
      */
     _showError(msg) {
-        this._setStatus('Error');
-        // Show error in the placeholder area so it's impossible to miss
-        if (this._placeholder) {
+        this._setStatus(`Error: ${msg}`);
+        if (!this._dimensions && this._placeholder) {
             this._placeholder.textContent = msg;
             this._placeholder.style.display = 'block';
             this._placeholder.style.color = '#ff6b6b';
-        }
-        if (this._img) {
-            this._img.style.display = 'none';
         }
     }
 

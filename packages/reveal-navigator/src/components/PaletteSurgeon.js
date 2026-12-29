@@ -182,6 +182,9 @@ class PaletteSurgeon {
             }
         }
 
+        // Cancel any in-flight drag before tearing down swatch DOM so listeners/timers never leak
+        this._cancelActiveDrag();
+
         const prevScrollLeft = this._grid.scrollLeft;
         this._grid.innerHTML = '';
         this._swatchElements.clear();
@@ -357,6 +360,9 @@ class PaletteSurgeon {
                 e.preventDefault();
                 e.stopPropagation();
 
+                // Cancel any prior in-flight drag BEFORE assigning the new drag state
+                this._cancelActiveDrag();
+
                 // Dead swatches: allow click (select → revert) but no drag
                 // B/W mode: No merging allowed (strict 2-color)
                 const isDead = this._isDeadSwatch(idx);
@@ -389,10 +395,31 @@ class PaletteSurgeon {
                     }
                 };
 
-                // One-shot pointerup on document (proven to fire in UXP)
-                const onUp = (ev) => {
+                const cleanupListeners = () => {
                     document.removeEventListener('pointermove', onMove);
                     document.removeEventListener('pointerup', onUp);
+                    document.removeEventListener('pointercancel', onCancel);
+                    if (typeof window !== 'undefined') window.removeEventListener('blur', onCancel);
+                    if (this._activeDragCleanup === cleanupListeners) {
+                        this._activeDragCleanup = null;
+                    }
+                };
+
+                const onCancel = () => {
+                    cleanupListeners();
+                    this._stopDragAutoScroll();
+                    if (this._dragOverIndex >= 0) {
+                        const tgtEl = this._swatchElements.get(this._dragOverIndex);
+                        if (tgtEl) tgtEl.classList.remove('surgeon-merge-target');
+                    }
+                    this._dragSourceIndex = -1;
+                    this._dragOverIndex = -1;
+                    this._isDragging = false;
+                };
+
+                // One-shot pointerup on document (proven to fire in UXP)
+                const onUp = (ev) => {
+                    cleanupListeners();
                     this._stopDragAutoScroll();
 
                     const wasDragging = this._isDragging;
@@ -410,8 +437,10 @@ class PaletteSurgeon {
                         targetIdx = this._hitTestSwatch(ev.clientX, ev.clientY);
                     }
                     if (targetIdx < 0) {
-                        const hitSwatch = ev.target ? ev.target.closest('.surgeon-swatch[data-index]') : null;
-                        targetIdx = hitSwatch ? parseInt(hitSwatch.dataset.index) : -1;
+                        const hitSwatch = (ev.target && typeof ev.target.closest === 'function')
+                            ? ev.target.closest('.surgeon-swatch[data-index]')
+                            : null;
+                        targetIdx = hitSwatch ? parseInt(hitSwatch.dataset.index, 10) : -1;
                     }
 
                     // Reset state
@@ -420,7 +449,7 @@ class PaletteSurgeon {
                     this._isDragging = false;
 
                     if (wasDragging && targetIdx >= 0 && targetIdx !== source &&
-                        !this._session.deletedColors.has(targetIdx)) {
+                        !this._isDeadSwatch(targetIdx)) {
                         logger.log(`[Surgeon] MERGE ${source}→${targetIdx} (drag)`);
                         this._session.mergePaletteColors(source, targetIdx).catch(err => {
                             logger.log(`[PaletteSurgeon] Merge failed: ${err.message}`);
@@ -429,8 +458,12 @@ class PaletteSurgeon {
                         this._onSwatchClick(source, this._dragShiftKey, this._dragAltKey);
                     }
                 };
+
+                this._activeDragCleanup = cleanupListeners;
                 if (canDrag) document.addEventListener('pointermove', onMove);
                 document.addEventListener('pointerup', onUp);
+                document.addEventListener('pointercancel', onCancel);
+                if (typeof window !== 'undefined') window.addEventListener('blur', onCancel);
             });
 
             // Hover partner highlight: hovering a merged/deleted source highlights its target,
@@ -493,8 +526,9 @@ class PaletteSurgeon {
                 const prev = this._swatchElements.get(prevIdx);
                 if (prev) prev.classList.remove('surgeon-merge-target');
             }
-            if (overIdx >= 0 && overIdx !== this._dragSourceIndex &&
-                !this._session.deletedColors.has(overIdx)) {
+            if (overIdx >= 0 && this._dragOverIndex === overIdx &&
+                this._dragSourceIndex >= 0 && overIdx !== this._dragSourceIndex &&
+                !this._isDeadSwatch(overIdx)) {
                 const el = this._swatchElements.get(overIdx);
                 if (el) el.classList.add('surgeon-merge-target');
             }
@@ -539,6 +573,25 @@ class PaletteSurgeon {
             clearInterval(this._dragScrollTimer);
             this._dragScrollTimer = null;
         }
+    }
+
+    _cancelActiveDrag() {
+        if (this._activeDragCleanup) {
+            this._activeDragCleanup();
+            this._activeDragCleanup = null;
+        }
+        this._stopDragAutoScroll();
+        if (this._dragOverIndex >= 0) {
+            const tgtEl = this._swatchElements.get(this._dragOverIndex);
+            if (tgtEl) tgtEl.classList.remove('surgeon-merge-target');
+        }
+        this._dragSourceIndex = -1;
+        this._dragOverIndex = -1;
+        this._isDragging = false;
+    }
+
+    _isDeadSwatch(idx) {
+        return this._session.deletedColors.has(idx) || this._isMergeSource(idx);
     }
 
     // ─── Merge Partner Lookup & Edits Drawer ────────────────
@@ -775,14 +828,18 @@ class PaletteSurgeon {
                     }
                 } finally {
                     if (origFg) {
-                        await action.batchPlay([{
-                            _obj: "set",
-                            _target: [{ _ref: "color", _property: "foregroundColor" }],
-                            to: {
-                                _obj: "RGBColor",
-                                red: origFg.r, grain: origFg.g, blue: origFg.b
-                            }
-                        }], {});
+                        try {
+                            await action.batchPlay([{
+                                _obj: "set",
+                                _target: [{ _ref: "color", _property: "foregroundColor" }],
+                                to: {
+                                    _obj: "RGBColor",
+                                    red: origFg.r, grain: origFg.g, blue: origFg.b
+                                }
+                            }], {});
+                        } catch (restoreErr) {
+                            logger.log(`[PaletteSurgeon] FG restore skipped: ${restoreErr.message}`);
+                        }
                     }
                 }
             }, { commandName: "Pick Swatch Color" });
@@ -866,14 +923,18 @@ class PaletteSurgeon {
                     }
                 } finally {
                     if (origFg) {
-                        await action.batchPlay([{
-                            _obj: "set",
-                            _target: [{ _ref: "color", _property: "foregroundColor" }],
-                            to: {
-                                _obj: "RGBColor",
-                                red: origFg.r, grain: origFg.g, blue: origFg.b
-                            }
-                        }], {});
+                        try {
+                            await action.batchPlay([{
+                                _obj: "set",
+                                _target: [{ _ref: "color", _property: "foregroundColor" }],
+                                to: {
+                                    _obj: "RGBColor",
+                                    red: origFg.r, grain: origFg.g, blue: origFg.b
+                                }
+                            }], {});
+                        } catch (restoreErr) {
+                            logger.log(`[PaletteSurgeon] FG restore skipped: ${restoreErr.message}`);
+                        }
                     }
                 }
             }, { commandName: "Pick New Color" });

@@ -56,7 +56,9 @@ class ScoringManager extends EventEmitter {
         this._imageDNA = null;
         this._chameleonConfig = null;
         this._salamanderConfig = null;
-        this._scoringGeneration = 0;
+        // Increment instead of zeroing so any in-flight scoring loop from an earlier
+        // session can never match a newly-reset generation counter.
+        this._scoringGeneration++;
         this._archetypeDeltaE.clear();
         this._archetypeInfo.clear();
         this._eagerSet = null;
@@ -294,9 +296,13 @@ class ScoringManager extends EventEmitter {
         }
 
         // No restore needed — getPaletteWithQuality is read-only.
+        if (cancelled) {
+            logger.log(`[ScoringManager] Background scoring cancelled: ${computed}/${total} archetypes scored`);
+            return;
+        }
 
         const sorted = this.sortByScore(allScores);
-        logger.log(`[ScoringManager] Background scoring ${cancelled ? 'cancelled' : 'complete'}: ${computed}/${total} archetypes scored`);
+        logger.log(`[ScoringManager] Background scoring complete: ${computed}/${total} archetypes scored`);
         this.emit('scoringComplete', { scores: sorted, topMatchId: topId, eagerOnly: !!eagerSet });
     }
 

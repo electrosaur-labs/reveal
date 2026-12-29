@@ -85,8 +85,9 @@ class SuggestionManager extends EventEmitter {
         return this._cachedSuggestions;
     }
 
-    /** Mark a suggested color as "must be in final palette". */
+    /** Mark a suggested color as "must be in final palette" (deduplicated by ΔE < 4). */
     addCheckedSuggestion(labColor) {
+        if (this.isSuggestionChecked(labColor)) return;
         this._checkedSuggestions.push({ L: labColor.L, a: labColor.a, b: labColor.b });
     }
 

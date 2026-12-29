@@ -157,14 +157,20 @@ class ArchetypeCarousel {
 
             let aVal, bVal;
             if (axis === 'score') {
-                aVal = parseFloat(a.dataset.sortScore) || 999;
-                bVal = parseFloat(b.dataset.sortScore) || 999;
+                const aRaw = parseFloat(a.dataset.sortScore);
+                const bRaw = parseFloat(b.dataset.sortScore);
+                aVal = Number.isFinite(aRaw) ? aRaw : 999;
+                bVal = Number.isFinite(bRaw) ? bRaw : 999;
             } else if (axis === 'de') {
-                aVal = parseFloat(a.dataset.deltaE) || 999;
-                bVal = parseFloat(b.dataset.deltaE) || 999;
+                const aRaw = parseFloat(a.dataset.deltaE);
+                const bRaw = parseFloat(b.dataset.deltaE);
+                aVal = Number.isFinite(aRaw) ? aRaw : 999;
+                bVal = Number.isFinite(bRaw) ? bRaw : 999;
             } else if (axis === 'dna') {
-                aVal = parseFloat(a.dataset.dnaScore) || 0;
-                bVal = parseFloat(b.dataset.dnaScore) || 0;
+                const aRaw = parseFloat(a.dataset.dnaScore);
+                const bRaw = parseFloat(b.dataset.dnaScore);
+                aVal = Number.isFinite(aRaw) ? aRaw : 0;
+                bVal = Number.isFinite(bRaw) ? bRaw : 0;
             } else if (axis === 'info') {
                 const aRaw = parseFloat(a.dataset.infoRetained);
                 const bRaw = parseFloat(b.dataset.infoRetained);
@@ -179,8 +185,10 @@ class ArchetypeCarousel {
             const primary = asc ? aVal - bVal : bVal - aVal;
             if (primary !== 0) return primary;
             // Tiebreak by sortScore ascending (best composite quality first)
-            const aScore = parseFloat(a.dataset.sortScore) || 999;
-            const bScore = parseFloat(b.dataset.sortScore) || 999;
+            const aScoreRaw = parseFloat(a.dataset.sortScore);
+            const bScoreRaw = parseFloat(b.dataset.sortScore);
+            const aScore = Number.isFinite(aScoreRaw) ? aScoreRaw : 999;
+            const bScore = Number.isFinite(bScoreRaw) ? bScoreRaw : 999;
             return aScore - bScore;
         });
 
@@ -542,6 +550,7 @@ class ArchetypeCarousel {
         // the first click for focus, requiring a double-click to activate.
         card.addEventListener('pointerup', (e) => {
             if (match.id !== this._activeId) {
+                this._session.emit('userSwappedArchetype', { archetypeId: match.id });
                 const overlay = document.getElementById('processing-overlay');
                 if (overlay) overlay.classList.add('visible');
                 card.classList.add('scoring');

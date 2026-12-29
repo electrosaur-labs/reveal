@@ -592,14 +592,29 @@ class PhotoshopBridge {
             const hasOverrides = s.overrides && Object.keys(s.overrides).length > 0;
             const hasMerges = s.merges && Object.keys(s.merges).length > 0;
             const hasDeletions = s.deletions && s.deletions.length > 0;
-            if (hasOverrides || hasMerges || hasDeletions) {
+            const hasAdded = s.added && (Array.isArray(s.added) ? s.added.length > 0 : Object.keys(s.added).length > 0);
+            if (hasOverrides || hasMerges || hasDeletions || hasAdded) {
                 if (hasOverrides) {
                     for (const [idx, lab] of Object.entries(s.overrides)) {
                         lines.push(`${I}<${P}:override_${idx}>L=${lab.L} a=${lab.a} b=${lab.b}</${P}:override_${idx}>`);
                     }
                 }
+                if (hasMerges) {
+                    for (const [targetIdx, sources] of Object.entries(s.merges)) {
+                        const srcList = Array.isArray(sources) ? sources.join(',') : String(sources);
+                        lines.push(`${I}<${P}:merge_${targetIdx}>${esc(srcList)}</${P}:merge_${targetIdx}>`);
+                    }
+                }
                 if (hasDeletions) {
                     lines.push(`${I}<${P}:deletions>${s.deletions.join(',')}</${P}:deletions>`);
+                }
+                if (hasAdded) {
+                    const addedEntries = Array.isArray(s.added)
+                        ? s.added.map((lab, i) => [String(i), lab])
+                        : Object.entries(s.added);
+                    for (const [idx, lab] of addedEntries) {
+                        lines.push(`${I}<${P}:added_${idx}>L=${lab.L} a=${lab.a} b=${lab.b}</${P}:added_${idx}>`);
+                    }
                 }
             }
         }

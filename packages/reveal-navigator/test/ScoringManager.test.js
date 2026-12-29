@@ -233,13 +233,14 @@ describe('cancellation', () => {
         expect(sm.scoringGeneration).toBe(gen0 + 1);
     });
 
-    it('reset sets scoringGeneration to 0', () => {
+    it('reset increments scoringGeneration so stale loops cannot match', () => {
         const sm = new ScoringManager();
         sm.cancelScoring();
         sm.cancelScoring();
+        const before = sm.scoringGeneration;
         sm.reset();
 
-        expect(sm.scoringGeneration).toBe(0);
+        expect(sm.scoringGeneration).toBe(before + 1);
     });
 });
 
@@ -261,9 +262,10 @@ describe('lifecycle', () => {
         sm.setArchetypeDeltaE('test', 10);
         sm.cancelScoring();
 
+        const before = sm.scoringGeneration;
         sm.reset();
 
-        expect(sm.scoringGeneration).toBe(0);
+        expect(sm.scoringGeneration).toBe(before + 1);
         expect(sm.eagerSet).toBeNull();
         expect(sm.allScores).toBeNull();
         expect(sm.getAllArchetypeScores()).toEqual([]);

@@ -582,7 +582,13 @@ class ProxyEngine {
             throw new Error('Proxy not initialized');
         }
 
-        // Append to current separation state palette.
+        // Restore clean baseline before appending so live overrides/merges are
+        // never permanently baked into _baselineState.
+        if (this._baselineState) {
+            this._restoreFromBaseline();
+        }
+
+        // Append to clean baseline palette.
         // Tag as _userAdded so minVolume won't prune it — the user explicitly
         // asked for this color; the ghost-plate filter should not silently remove it.
         this.separationState.palette.push({ ...labColor, _userAdded: true });
@@ -622,6 +628,12 @@ class ProxyEngine {
     async removeColorAndReseparate(colorIndex) {
         if (!this.separationState || !this.proxyBuffer) {
             throw new Error('Proxy not initialized');
+        }
+
+        // Restore clean baseline before splicing so live overrides/merges are
+        // never permanently baked into _baselineState.
+        if (this._baselineState) {
+            this._restoreFromBaseline();
         }
 
         const palette = this.separationState.palette;

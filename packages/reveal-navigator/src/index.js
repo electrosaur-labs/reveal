@@ -415,9 +415,57 @@ function initPlugin() {
             _updateScoringProgress(data.computed, data.total);
         });
 
-        // Background scoring done — ensure Card 1 (top-ranked) is active, then reveal UI.
+        // Track explicit manual archetype selection from carousel clicks so
+        // scoringComplete never overrides the user's choice.
+        sessionState.on('userSwappedArchetype', () => {
+            _userSwappedArchetype = true;
+        });
+
+        const _revealWorkspaceUI = () => {
+            const img = document.getElementById('preview-img');
+            if (img) img.style.display = 'block';
+            const placeholder = document.getElementById('preview-placeholder');
+            if (placeholder) placeholder.style.display = 'none';
+            const finalizeRow = document.getElementById('finalize-row');
+            if (finalizeRow) finalizeRow.style.display = '';
+            const hudPanel = document.getElementById('hud-panel');
+            if (hudPanel) hudPanel.style.display = '';
+            const surgeonEl = document.getElementById('palette-surgeon');
+            if (surgeonEl) surgeonEl.style.display = 'block';
+            const carouselElShow = document.getElementById('carousel');
+            if (carouselElShow) carouselElShow.style.display = '';
+            for (const id of ['carousel-filter-label', 'carousel-sort-label']) {
+                const el = document.getElementById(id);
+                if (el) el.style.display = 'inline';
+            }
+            for (const id of ['carousel-filter-select', 'carousel-sort-select']) {
+                const el = document.getElementById(id);
+                if (el) el.style.display = 'inline-block';
+            }
+            const sortDirEl = document.getElementById('carousel-sort-dir');
+            if (sortDirEl) sortDirEl.style.display = 'inline-flex';
+            const proxyResLabel = document.getElementById('proxy-resolution-label');
+            if (proxyResLabel) proxyResLabel.style.display = 'inline';
+            const proxyResEl = document.getElementById('proxy-resolution');
+            if (proxyResEl) proxyResEl.style.display = 'inline-block';
+            const previewZoomLabel = document.getElementById('preview-zoom-label');
+            if (previewZoomLabel) previewZoomLabel.style.display = 'inline';
+            const previewZoomEl = document.getElementById('preview-zoom');
+            if (previewZoomEl) previewZoomEl.style.display = 'inline-block';
+            const headerHelpBtn = document.getElementById('header-help-btn');
+            if (headerHelpBtn) headerHelpBtn.style.display = 'inline-block';
+            const btnTrapInspectEl = document.getElementById('btn-trap-inspect');
+            if (btnTrapInspectEl) {
+                btnTrapInspectEl.style.display = 'inline-block';
+                btnTrapInspectEl.disabled = !(sessionState.state.trapSize > 0);
+            }
+            _hideProgress();
+        };
+        sessionState.on('revealUI', _revealWorkspaceUI);
+
+        // Background scoring done — ArchetypeCarousel's listener already sorted cards;
+        // ensure Card 1 (top-ranked) is active unless user explicitly picked one, then reveal UI.
         sessionState.on('scoringComplete', async () => {
-            if (carousel) carousel.sortByDisplayedDeltaE();
             const topCardId = carousel && typeof carousel.getFirstCardId === 'function'
                 ? carousel.getFirstCardId()
                 : null;
@@ -432,50 +480,7 @@ function initPlugin() {
             if (carouselEl) carouselEl.scrollLeft = 0;
 
             // Let carousel re-sort and card swatches render before revealing
-            setTimeout(() => {
-                // Show preview image
-                const img = document.getElementById('preview-img');
-                if (img) img.style.display = 'block';
-                // Hide splash
-                const placeholder = document.getElementById('preview-placeholder');
-                if (placeholder) placeholder.style.display = 'none';
-                // Show finalize button
-                const finalizeRow = document.getElementById('finalize-row');
-                if (finalizeRow) finalizeRow.style.display = '';
-                // Show right panel, palette surgeon, carousel, and header controls
-                const hudPanel = document.getElementById('hud-panel');
-                if (hudPanel) hudPanel.style.display = '';
-                const surgeonEl = document.getElementById('palette-surgeon');
-                if (surgeonEl) surgeonEl.style.display = 'block';
-                const carouselElShow = document.getElementById('carousel');
-                if (carouselElShow) carouselElShow.style.display = '';
-                for (const id of ['carousel-filter-label', 'carousel-sort-label']) {
-                    const el = document.getElementById(id);
-                    if (el) el.style.display = 'inline';
-                }
-                for (const id of ['carousel-filter-select', 'carousel-sort-select']) {
-                    const el = document.getElementById(id);
-                    if (el) el.style.display = 'inline-block';
-                }
-                const sortDirEl = document.getElementById('carousel-sort-dir');
-                if (sortDirEl) sortDirEl.style.display = 'inline-flex';
-                const proxyResLabel = document.getElementById('proxy-resolution-label');
-                if (proxyResLabel) proxyResLabel.style.display = 'inline';
-                const proxyResEl = document.getElementById('proxy-resolution');
-                if (proxyResEl) proxyResEl.style.display = 'inline-block';
-                const previewZoomLabel = document.getElementById('preview-zoom-label');
-                if (previewZoomLabel) previewZoomLabel.style.display = 'inline';
-                const previewZoomEl = document.getElementById('preview-zoom');
-                if (previewZoomEl) previewZoomEl.style.display = 'inline-block';
-                const headerHelpBtn = document.getElementById('header-help-btn');
-                if (headerHelpBtn) headerHelpBtn.style.display = 'inline-block';
-                const btnTrapInspectEl = document.getElementById('btn-trap-inspect');
-                if (btnTrapInspectEl) {
-                    btnTrapInspectEl.style.display = 'inline-block';
-                    btnTrapInspectEl.disabled = !(sessionState.state.trapSize > 0);
-                }
-                _hideProgress();
-            }, 150);
+            setTimeout(_revealWorkspaceUI, 150);
         });
 
         // When the user clicks a card, update the stats panel ΔE & Info from stored values
@@ -980,7 +985,7 @@ async function ingestActiveDocument(showDialog, { isInternalReread = false } = {
         await sessionState.loadImage(labPixels, width, height, originalWidth, originalHeight);
 
         // Restore a manually-picked archetype that loadImage's own DNA
-        // auto-match just overwrote (same-document reread only \u2014 see
+        // auto-match just overwrote (same-document reread only — see
         // preservedArchetypeId above). Goes through the normal swap path
         // so pseudo-archetypes (Chameleon/Distilled/Salamander) and cached
         // per-archetype state restore correctly, same as a user-driven swap.
@@ -991,9 +996,12 @@ async function ingestActiveDocument(showDialog, { isInternalReread = false } = {
             } catch (err) {
                 logger.log(`[Navigator] Could not restore archetype ${preservedArchetypeId}: ${err.message}`);
             }
+            // swapArchetype() cancelled background scoring so scoringComplete will not fire —
+            // reveal the workspace UI directly instead of hanging on the splash screen.
+            sessionState.emit('revealUI');
+        } else {
+            _showProgress('Scoring archetypes\u2026', 85);
         }
-
-        _showProgress('Scoring archetypes\u2026', 85);
 
     } catch (err) {
         logger.log(`[Navigator] Ingest failed: ${err.message}`);
@@ -1535,40 +1543,45 @@ async function showDialog() {
 
         dialogOpen = true;
 
-        // Validate before showing dialog — reject with native PS alert (no big dialog)
-        const validation = validateDocument();
-        if (!validation.ok) {
-            dialogOpen = false;
-            await app.showAlert(validation.title + '\n\n' + validation.message);
-            return;
-        }
-
-        if (await PhotoshopBridge.hasActiveSelectionAsync()) {
-            dialogOpen = false;
-            await app.showAlert(
-                'Active Selection\n\nReveal operates on the entire document.\n\nDeselect via Select \u2192 Deselect (Cmd/Ctrl+D) before running Reveal.'
-            );
-            return;
-        }
-
-        // Show dialog immediately — user sees empty Navigator with status text.
-        // Ingest runs inside the visible dialog; UI populates when ready.
-        // EXPERIMENT (showModal): was dialog.show(...) — testing whether a
-        // true modal dialog stops Ctrl/Alt+digit from leaking to Photoshop's
-        // main window and firing its opacity shortcut (see history pollution
-        // bug). Must verify executeAsModal-based production commit and the
-        // native showColorPicker batchPlay still work from inside this.
-        dialog.showModal({
-            resize: "both",
-            size: {
-                width: 1100,
-                height: 850,
-                minWidth: 500,
-                minHeight: 400,
-                maxWidth: 3000,
-                maxHeight: 3000
+        try {
+            // Validate before showing dialog — reject with native PS alert (no big dialog)
+            const validation = validateDocument();
+            if (!validation.ok) {
+                dialogOpen = false;
+                await app.showAlert(validation.title + '\n\n' + validation.message);
+                return;
             }
-        });
+
+            if (await PhotoshopBridge.hasActiveSelectionAsync()) {
+                dialogOpen = false;
+                await app.showAlert(
+                    'Active Selection\n\nReveal operates on the entire document.\n\nDeselect via Select \u2192 Deselect (Cmd/Ctrl+D) before running Reveal.'
+                );
+                return;
+            }
+
+            // Show dialog immediately — user sees empty Navigator with status text.
+            // Ingest runs inside the visible dialog; UI populates when ready.
+            // EXPERIMENT (showModal): was dialog.show(...) — testing whether a
+            // true modal dialog stops Ctrl/Alt+digit from leaking to Photoshop's
+            // main window and firing its opacity shortcut (see history pollution
+            // bug). Must verify executeAsModal-based production commit and the
+            // native showColorPicker batchPlay still work from inside this.
+            dialog.showModal({
+                resize: "both",
+                size: {
+                    width: 1100,
+                    height: 850,
+                    minWidth: 500,
+                    minHeight: 400,
+                    maxWidth: 3000,
+                    maxHeight: 3000
+                }
+            });
+        } catch (openErr) {
+            dialogOpen = false;
+            throw openErr;
+        }
 
         await ingestActiveDocument(false);
 
