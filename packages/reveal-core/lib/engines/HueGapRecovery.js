@@ -296,9 +296,10 @@ class HueGapRecovery {
             const sample = binSamples[gapIdx];
             const diag = diagMap.get(gapIdx);
 
-            // Calculate coverage relative to chromatic pixels (not total).
-            // Substrate and achromatic pixels don't carry hue information.
-            const coverage = diag.totalScanned / viabilityDenominator;
+            // Calculate high-chroma coverage relative to chromatic pixels (not total).
+            // Using diag.highChroma ensures achromatic/muddy pixels in the sector don't
+            // inflate viability above MIN_HUE_COVERAGE.
+            const coverage = diag.highChroma / viabilityDenominator;
 
             if (coverage < MIN_HUE_COVERAGE) {
                 // This "gap" is just noise - not enough pixels to warrant a screen

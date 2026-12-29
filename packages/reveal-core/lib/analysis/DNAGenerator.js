@@ -141,6 +141,7 @@ class DNAGenerator {
 
         return {
             version: '2.0',
+            maxC: parseFloat(cMaxGlobal.toFixed(1)),
             global: {
                 l: parseFloat(lMean.toFixed(1)),
                 c: parseFloat(cMean.toFixed(1)),

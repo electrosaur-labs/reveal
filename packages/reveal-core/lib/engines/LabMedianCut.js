@@ -381,9 +381,12 @@ class LabMedianCut {
                     }
                 }
 
-                // Integer composite key: values are 16-bit integers (0–32768), no string alloc needed.
-                // L * 32769² + a * 32769 + b is collision-free and within JS safe-integer range.
-                const key = L * 1073807361 + a * 32769 + b;
+                // Quantize perceptual float Lab (L: 0-100, a/b: -128..+127) to non-negative
+                // 16-bit integer bins (0-32768) before packing a collision-free safe-integer key.
+                const qL = Math.max(0, Math.min(32768, Math.round(L * 327.68)));
+                const qA = Math.max(0, Math.min(32768, Math.round((a + 128) * 128)));
+                const qB = Math.max(0, Math.min(32768, Math.round((b + 128) * 128)));
+                const key = qL * 1073807361 + qA * 32769 + qB;
 
                 if (labMap.has(key)) {
                     labMap.get(key).count++;
@@ -739,19 +742,20 @@ class LabMedianCut {
         // If neutral isolation created multiple initial boxes, map them to Wu box bounds
         let wuBoxes;
         if (initialBoxes.length > 1) {
-            // Multiple initial boxes from neutral isolation — find bounds per box
+            // Multiple initial boxes from neutral isolation — find bounds per box in O(N)
             wuBoxes = initialBoxes.map(ibox => {
                 let r0 = BIN_COUNT, r1 = 0, g0 = BIN_COUNT, g1 = 0, b0 = BIN_COUNT, b1 = 0;
-                for (let i = 0; i < colors.length; i++) {
-                    const c = colors[i];
-                    const inBox = ibox.colors.some(ic => ic.L === c.L && ic.a === c.a && ic.b === c.b);
-                    if (inBox) {
-                        const bl = colorBins[i * 3], ba = colorBins[i * 3 + 1], bb = colorBins[i * 3 + 2];
-                        if (bl < r0) r0 = bl; if (bl > r1) r1 = bl;
-                        if (ba < g0) g0 = ba; if (ba > g1) g1 = ba;
-                        if (bb < b0) b0 = bb; if (bb > b1) b1 = bb;
-                    }
+                const boxColors = ibox.colors;
+                for (let i = 0; i < boxColors.length; i++) {
+                    const c = boxColors[i];
+                    const bl = Math.min(BIN_COUNT, Math.max(1, 1 + Math.floor((c.L - minL) / rangeL * (BIN_COUNT - 1))));
+                    const ba = Math.min(BIN_COUNT, Math.max(1, 1 + Math.floor((c.a - minA) / rangeA * (BIN_COUNT - 1))));
+                    const bb = Math.min(BIN_COUNT, Math.max(1, 1 + Math.floor((c.b - minB) / rangeB * (BIN_COUNT - 1))));
+                    if (bl < r0) r0 = bl; if (bl > r1) r1 = bl;
+                    if (ba < g0) g0 = ba; if (ba > g1) g1 = ba;
+                    if (bb < b0) b0 = bb; if (bb > b1) b1 = bb;
                 }
+                if (r1 === 0) return { r0: 0, r1: BIN_COUNT, g0: 0, g1: BIN_COUNT, b0: 0, b1: BIN_COUNT };
                 return { r0: r0 - 1, r1, g0: g0 - 1, g1, b0: b0 - 1, b1 };
             });
         } else {

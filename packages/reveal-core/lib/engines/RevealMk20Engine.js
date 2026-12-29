@@ -113,7 +113,7 @@ class RevealMk20Engine {
         if (forcedCentroidsInput && Array.isArray(forcedCentroidsInput) && forcedCentroidsInput.length > 0) {
             try {
                 forcedCentroids = forcedCentroidsInput.map(anchor => ({
-                    L: Number(anchor.L || anchor.l),
+                    L: Number(anchor.L ?? anchor.l),
                     a: Number(anchor.a),
                     b: Number(anchor.b)
                 }));
@@ -221,10 +221,10 @@ class RevealMk20Engine {
             }
         }
 
-        // Step 2: Median cut
+        // Step 2: Median cut (param 6 is substrateLab, not forcedCentroids)
         let initialPaletteLab = LabMedianCut.medianCutInLabSpace(
             medianCutPixels, adjustedMedianCutTarget, grayscaleOnly, width, height,
-            forcedCentroids.length > 0 ? forcedCentroids : null,
+            null,
             3.5, vibrancyMode, vibrancyBoost, highlightThreshold, highlightBoost,
             options.strategy || null, options.tuning || null
         );
@@ -241,7 +241,10 @@ class RevealMk20Engine {
             }
         }
 
-        if (sovereignNeutralCentroid) initialPaletteLab.push(sovereignNeutralCentroid);
+        if (sovereignNeutralCentroid) {
+            sovereignNeutralCentroid._sovereignNeutral = true;
+            initialPaletteLab.push(sovereignNeutralCentroid);
+        }
 
         // Highlight Rescue: generalised to all bright DNA sectors
         const highlightRescueThreshold = options.highlightRescueThreshold !== undefined
@@ -386,6 +389,9 @@ class RevealMk20Engine {
         const lWeight = options.lWeight !== undefined ? options.lWeight : 1.0;
         const cWeight = options.cWeight !== undefined ? options.cWeight : 1.0;
 
+        const whiteSet = actuallyPreservedWhite ? preservedPixelMap.get('white') : null;
+        const blackSet = actuallyPreservedBlack ? preservedPixelMap.get('black') : null;
+
         for (let y = 0; y < height; y += ASSIGNMENT_STRIDE) {
             for (let x = 0; x < width; x += ASSIGNMENT_STRIDE) {
                 let anchorAssignment = 0;
@@ -393,11 +399,11 @@ class RevealMk20Engine {
                 for (let bY = 0; bY < ASSIGNMENT_STRIDE && (y + bY) < height; bY += 2) {
                     for (let bX = 0; bX < ASSIGNMENT_STRIDE && (x + bX) < width; bX += 2) {
                         const pixelIndex = (y + bY) * width + (x + bX);
-                        const preservedColorKey = [...preservedPixelMap.entries()].find(([, indices]) => indices.has(pixelIndex));
 
-                        if (preservedColorKey) {
-                            if (preservedColorKey[0] === 'white' && actuallyPreservedWhite) anchorAssignment = whiteIndex;
-                            else if (preservedColorKey[0] === 'black' && actuallyPreservedBlack) anchorAssignment = blackIndex;
+                        if (whiteSet && whiteSet.has(pixelIndex)) {
+                            anchorAssignment = whiteIndex;
+                        } else if (blackSet && blackSet.has(pixelIndex)) {
+                            anchorAssignment = blackIndex;
                         } else {
                             let minDistance = Infinity;
                             const idx = pixelIndex * 3;
@@ -536,7 +542,7 @@ class RevealMk20Engine {
             let minCount = Infinity, minIdx = -1;
             for (let j = 0; j < palLen; j++) {
                 if (replacedSlots.has(j)) continue;
-                if (paletteLab[j]._minVolumeExempt) continue;
+                if (paletteLab[j]._minVolumeExempt || paletteLab[j]._sovereignNeutral) continue;
                 if (slotCounts[j] < minCount) { minCount = slotCounts[j]; minIdx = j; }
             }
 

@@ -95,12 +95,19 @@ class PaletteOps {
                 }
             }
 
-            // Merge feature group into single representative color (centroid)
-            const representative = this._calculateLabCentroid(featureGroup, isGrayscale, strategy, tuning);
-            snapped.push(representative);
-
-            if (featureGroup.length > 1) {
+            // Singleton group: keep color verbatim (avoid re-running centroid strategy / double-boost)
+            // Multi-member group: compute centroid and preserve protection metadata flags
+            let representative;
+            if (featureGroup.length === 1) {
+                const c = featureGroup[0];
+                representative = isGrayscale ? { ...c, a: 0, b: 0 } : { ...c };
+            } else {
+                representative = this._calculateLabCentroid(featureGroup, isGrayscale, strategy, tuning);
+                if (featureGroup.some(c => c._minVolumeExempt)) representative._minVolumeExempt = true;
+                if (featureGroup.some(c => c._userAdded)) representative._userAdded = true;
+                if (featureGroup.some(c => c._sovereignNeutral)) representative._sovereignNeutral = true;
             }
+            snapped.push(representative);
         }
 
         if (totalMerged > 0) {
@@ -234,11 +241,15 @@ class PaletteOps {
                         continue;
                     }
 
-                    // MERGE: Keep the one with higher Saliency score
+                    // MERGE: Keep the one with higher Saliency score, preserving protection flags
                     const s1 = (p1.L * 1.5) + (chroma1 * 2.5);
                     const s2 = (p2.L * 1.5) + (chroma2 * 2.5);
 
-                    pruned[i] = s1 > s2 ? p1 : p2;
+                    const winner = s1 > s2 ? { ...p1 } : { ...p2 };
+                    if (p1._minVolumeExempt || p2._minVolumeExempt) winner._minVolumeExempt = true;
+                    if (p1._userAdded || p2._userAdded) winner._userAdded = true;
+                    if (p1._sovereignNeutral || p2._sovereignNeutral) winner._sovereignNeutral = true;
+                    pruned[i] = winner;
                     pruned.splice(j, 1);
                     j--; // Adjust index after removal
                     iteration++;
@@ -295,8 +306,10 @@ class PaletteOps {
         counts.forEach((count, i) => {
             const coverage = count / totalPixels;
 
-            // Protected indices (preserved colors, substrate) are kept ONLY if they have pixels
-            if (protectedIndices.has(i)) {
+            // Protected indices (preserved colors, substrate, or flagged exempt/user-added)
+            // are kept ONLY if they have pixels
+            const isFlagProtected = palette[i] && (palette[i]._userAdded || palette[i]._minVolumeExempt);
+            if (protectedIndices.has(i) || isFlagProtected) {
                 if (count > 0) {
                     // Protected color with actual pixel assignments - keep it
                     viableIndices.push(i);

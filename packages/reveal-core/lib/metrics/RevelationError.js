@@ -392,7 +392,18 @@ const RevelationError = {
             const bB = ((b + 128) * 0.25) | 0;
             const cell = (bL << 14) | (bA << 7) | bB;
             cellCount.set(cell, (cellCount.get(cell) || 0) + 1);
-            if (!cellSector.has(cell)) cellSector.set(cell, sec);
+            if (!cellSector.has(cell)) {
+                // Compute sector from cell center (orientation-invariant, independent of pixel scan order)
+                const ca = (bA + 0.5) * 4 - 128;
+                const cb = (bB + 0.5) * 4 - 128;
+                let cSec = -1;
+                if (ca * ca + cb * cb >= CHROMA_GATE_SQ) {
+                    let ch = Math.atan2(cb, ca) * RAD_TO_DEG;
+                    if (ch < 0) ch += 360;
+                    cSec = ch >= 360 ? 11 : (ch / 30) | 0;
+                }
+                cellSector.set(cell, cSec);
+            }
 
             if (z < K) {
                 const cz = cell * stride + z;
@@ -410,8 +421,8 @@ const RevelationError = {
                 let mHue = Math.atan2(mB, mA) * RAD_TO_DEG;
                 if (mHue < 0) mHue += 360;
 
-                let inkC = mC;
-                let inkHue = mHue;
+                let inkC = colorAware ? 0 : mC;
+                let inkHue = colorAware ? 0 : mHue;
                 if (colorAware && k < paletteLab.length && paletteLab[k]) {
                     const ink = paletteLab[k];
                     inkC = Math.sqrt(ink.a * ink.a + ink.b * ink.b);
@@ -423,24 +434,36 @@ const RevelationError = {
         }
         const activeScreens = screens.length;
 
-        // Evaluate active source hue sectors and screen retention
+        // Evaluate active source hue sectors and screen retention.
+        // Assign each screen to at most one active sector (its highest-scoring match)
+        // so a single boundary ink cannot double-credit two adjacent hue sectors.
         let sourceSectors = 0;
         let keptSectors = 0;
         let keptSectorsScore = 0;
         const activeSecMask = new Uint8Array(12);
+        const sectorBestRatio = new Float64Array(12);
 
         for (let s = 0; s < 12; s++) {
             if (secCnt[s] >= MIN_SEC_PX) {
                 activeSecMask[s] = 1;
                 sourceSectors++;
-                const srcMeanC = secChromaSum[s] / secCnt[s];
-                const secCenter = s * 30 + 15;
+            }
+        }
+
+        if (sourceSectors > 0 && activeScreens > 1) {
+            for (let j = 0; j < screens.length; j++) {
+                const sc = screens[j];
+                if (sc.mC < CHROMA_GATE) continue;
+                if (colorAware && sc.inkC < CHROMA_GATE) continue;
+
+                let bestSec = -1;
                 let bestRatio = 0;
-                for (let j = 0; j < screens.length; j++) {
-                    const sc = screens[j];
-                    if (activeScreens <= 1 || sc.mC < CHROMA_GATE) continue;
+                for (let s = 0; s < 12; s++) {
+                    if (!activeSecMask[s]) continue;
+                    const srcMeanC = secChromaSum[s] / secCnt[s];
+                    const secCenter = s * 30 + 15;
+                    let r = 0;
                     if (colorAware) {
-                        if (sc.inkC < CHROMA_GATE) continue;
                         let dSrc = Math.abs(sc.mHue - secCenter);
                         if (dSrc > 180) dSrc = 360 - dSrc;
                         let dInk = Math.abs(sc.inkHue - secCenter);
@@ -449,20 +472,30 @@ const RevelationError = {
                             const srcRatio = Math.min(1, sc.mC / (0.65 * srcMeanC));
                             const inkRatio = Math.min(1, sc.inkC / (0.65 * srcMeanC));
                             const hueFit = 1 - 0.3 * (dInk / 22);
-                            const r = Math.min(srcRatio, inkRatio) * hueFit;
-                            if (r > bestRatio) bestRatio = r;
+                            r = Math.min(srcRatio, inkRatio) * hueFit;
                         }
                     } else {
                         let dHue = Math.abs(sc.mHue - secCenter);
                         if (dHue > 180) dHue = 360 - dHue;
                         if (dHue <= 18) {
-                            const r = Math.min(1, sc.mC / (0.65 * srcMeanC));
-                            if (r > bestRatio) bestRatio = r;
+                            r = Math.min(1, sc.mC / (0.65 * srcMeanC));
                         }
                     }
+                    if (r > bestRatio) {
+                        bestRatio = r;
+                        bestSec = s;
+                    }
                 }
-                keptSectorsScore += bestRatio;
-                if (bestRatio >= (colorAware ? 0.70 : 0.75)) keptSectors++;
+                if (bestSec >= 0 && bestRatio > sectorBestRatio[bestSec]) {
+                    sectorBestRatio[bestSec] = bestRatio;
+                }
+            }
+        }
+
+        for (let s = 0; s < 12; s++) {
+            if (activeSecMask[s]) {
+                keptSectorsScore += sectorBestRatio[s];
+                if (sectorBestRatio[s] >= (colorAware ? 0.70 : 0.75)) keptSectors++;
             }
         }
         const sectorRetention = sourceSectors > 0 ? keptSectorsScore / sourceSectors : 1;

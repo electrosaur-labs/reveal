@@ -188,7 +188,9 @@ class ParameterGenerator {
         const bitDepth = dna.bitDepth || (dna.metadata && dna.metadata.bitDepth) || 8;
 
         // 4. Configure preprocessing (conditional based on image entropy)
-        const preprocessingIntensity = options.preprocessingIntensity || params.preprocessingIntensity || 'auto';
+        // Normalize "none" → "off" BEFORE passing to BilateralFilter so it's recognized as off
+        const rawPreproc = options.preprocessingIntensity || params.preprocessingIntensity || 'auto';
+        const normalizedPreproc = rawPreproc === 'none' ? 'off' : rawPreproc;
 
         // Apply detailRescue: Pass it to BilateralFilter via dna object
         const dnaWithOverrides = {
@@ -202,7 +204,7 @@ class ParameterGenerator {
             options.imageData || null,
             options.width || 0,
             options.height || 0,
-            preprocessingIntensity
+            normalizedPreproc
         );
 
         if (preprocessing.enabled) {
@@ -221,10 +223,6 @@ class ParameterGenerator {
         };
         const rawDither = (params.ditherType || 'atkinson').toLowerCase();
         const normalizedDither = DITHER_NORMALIZE[rawDither] || rawDither;
-
-        // Preprocessing: normalize "none" → "off" (canonical off state)
-        const rawPreproc = preprocessingIntensity;
-        const normalizedPreproc = rawPreproc === 'none' ? 'off' : rawPreproc;
 
         // 6. Build complete configuration
         const config = {
@@ -249,34 +247,34 @@ class ParameterGenerator {
             ditherType: normalizedDither,
             distanceMetric: params.distanceMetric || 'cie76',
 
-            // Saliency weights
-            lWeight: params.lWeight || 1.2,
-            cWeight: params.cWeight || 2.0,
-            bWeight: params.bWeight !== undefined ? params.bWeight : 1.0,
-            blackBias: params.blackBias || 3.0,
+            // Saliency weights (use ?? so explicit 0 is preserved)
+            lWeight: params.lWeight ?? 1.2,
+            cWeight: params.cWeight ?? 2.0,
+            bWeight: params.bWeight ?? 1.0,
+            blackBias: params.blackBias ?? 3.0,
 
             // Vibrancy
             vibrancyMode: params.vibrancyMode || 'moderate',
-            vibrancyBoost: params.vibrancyBoost || 1.4,
+            vibrancyBoost: params.vibrancyBoost ?? 1.4,
 
             // Highlights
-            highlightThreshold: params.highlightThreshold || 90,
-            highlightBoost: params.highlightBoost || 1.5,
+            highlightThreshold: params.highlightThreshold ?? 90,
+            highlightBoost: params.highlightBoost ?? 1.5,
 
             // Color merging
-            paletteReduction: params.paletteReduction || 6.0,
+            paletteReduction: params.paletteReduction ?? 6.0,
             enablePaletteReduction: params.enablePaletteReduction !== undefined ? params.enablePaletteReduction : true,
 
             // Substrate
             substrateMode: params.substrateMode || 'auto',
-            substrateTolerance: params.substrateTolerance || 2.0,
+            substrateTolerance: params.substrateTolerance ?? 2.0,
 
             // Hue analysis
             enableHueGapAnalysis: params.enableHueGapAnalysis !== undefined ? params.enableHueGapAnalysis : true,
-            hueLockAngle: params.hueLockAngle || 20,
+            hueLockAngle: params.hueLockAngle ?? 20,
 
             // Shadow/highlight points
-            shadowPoint: params.shadowPoint || 15,
+            shadowPoint: params.shadowPoint ?? 15,
 
             // Color mode
             colorMode: params.colorMode || 'color',
@@ -755,6 +753,9 @@ class ParameterGenerator {
             // Quantization strategy
             splitMode: config.splitMode || 'median',
             quantizer: config.quantizer || 'wu',
+
+            // Preprocessing intensity
+            preprocessingIntensity: config.preprocessingIntensity,
 
             // Screen mesh — passed through if caller provides it (session-level, not archetype).
             // Maps meshSize (config/UI name) → meshCount (SeparationEngine name).

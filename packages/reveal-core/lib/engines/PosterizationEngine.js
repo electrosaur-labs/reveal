@@ -355,7 +355,11 @@ class PosterizationEngine {
      * Auto-detect substrate color from image corners (preview resolution)
      */
     static autoDetectSubstrate(labBytes, width, height, bitDepth = 16) {
-        const SAMPLE_SIZE = 10;
+        const sampleW = Math.min(10, width);
+        const sampleH = Math.min(10, height);
+        if (sampleW <= 0 || sampleH <= 0) {
+            return { L: 100, a: 0, b: 0 };
+        }
         let sumL = 0, sumA = 0, sumB = 0, count = 0;
 
         const sample = (x, y) => {
@@ -366,8 +370,8 @@ class PosterizationEngine {
             count++;
         };
 
-        for (let y = 0; y < SAMPLE_SIZE; y++) {
-            for (let x = 0; x < SAMPLE_SIZE; x++) {
+        for (let y = 0; y < sampleH; y++) {
+            for (let x = 0; x < sampleW; x++) {
                 sample(x, y);
                 sample(width - 1 - x, y);
                 sample(x, height - 1 - y);
@@ -631,7 +635,7 @@ class PosterizationEngine {
             if (preserveBlack) numPreserved++;
 
             if (numPreserved > 0) {
-                actualTargetColors = targetColors - numPreserved;
+                actualTargetColors = Math.max(1, targetColors - numPreserved);
             }
         } else {
             for (let i = 0; i < labPixels.length / 3; i++) {
@@ -784,8 +788,8 @@ class PosterizationEngine {
                 gaps.sort((a, b) => imageHues[b] - imageHues[a]);
 
                 if (gaps.length > 0) {
-                    const numPreservedSlots = (preserveWhite ? 1 : 0) + (preserveBlack ? 1 : 0);
-                    const availableSlots = actualTargetColors - curatedPaletteLab.length - numPreservedSlots;
+                    // actualTargetColors already has numPreserved subtracted
+                    const availableSlots = actualTargetColors - curatedPaletteLab.length;
 
                     let gapsToFill;
                     if (availableSlots <= 0) {
@@ -1021,7 +1025,7 @@ class PosterizationEngine {
             const protectedIndices = new Set();
             if (actuallyPreservedWhite) protectedIndices.add(whiteIndex);
             if (actuallyPreservedBlack) protectedIndices.add(blackIndex);
-            if (substrateLab) protectedIndices.add(finalPaletteLab.length - 1);
+            if (substrateColors.length > 0) protectedIndices.add(finalPaletteLab.length - 1);
 
             const densityResult = PaletteOps._applyDensityFloor(
                 assignments,
@@ -1037,7 +1041,9 @@ class PosterizationEngine {
             }
         }
 
-        const substrateIndex = substrateLab ? (curatedPaletteLab.length + preservedColors.length) : null;
+        const substrateEntry = substrateColors.length > 0 ? substrateColors[0] : null;
+        const foundSubIdx = substrateEntry ? finalPaletteLab.indexOf(substrateEntry) : -1;
+        const substrateIndex = foundSubIdx >= 0 ? foundSubIdx : null;
 
         return {
             palette: paletteRgb,

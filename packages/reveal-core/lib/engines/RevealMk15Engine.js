@@ -137,7 +137,7 @@ class RevealMk15Engine {
         if (forcedCentroidsInput && Array.isArray(forcedCentroidsInput) && forcedCentroidsInput.length > 0) {
             try {
                 forcedCentroids = forcedCentroidsInput.map(anchor => ({
-                    L: Number(anchor.L || anchor.l),
+                    L: Number(anchor.L ?? anchor.l),
                     a: Number(anchor.a),
                     b: Number(anchor.b)
                 }));
@@ -495,6 +495,9 @@ class RevealMk15Engine {
         const lWeight = options.lWeight !== undefined ? options.lWeight : 1.0;
         const cWeight = options.cWeight !== undefined ? options.cWeight : 1.0;
 
+        const whiteSet = actuallyPreservedWhite ? preservedPixelMap.get('white') : null;
+        const blackSet = actuallyPreservedBlack ? preservedPixelMap.get('black') : null;
+
         for (let y = 0; y < height; y += ASSIGNMENT_STRIDE) {
             for (let x = 0; x < width; x += ASSIGNMENT_STRIDE) {
                 let anchorAssignment = 0;
@@ -502,15 +505,11 @@ class RevealMk15Engine {
                 for (let bY = 0; bY < ASSIGNMENT_STRIDE && (y + bY) < height; bY += 2) {
                     for (let bX = 0; bX < ASSIGNMENT_STRIDE && (x + bX) < width; bX += 2) {
                         const pixelIndex = (y + bY) * width + (x + bX);
-                        const preservedColorKey = [...preservedPixelMap.entries()].find(([_, indices]) => indices.has(pixelIndex));
 
-                        if (preservedColorKey) {
-                            const colorName = preservedColorKey[0];
-                            if (colorName === 'white' && actuallyPreservedWhite) {
-                                anchorAssignment = whiteIndex;
-                            } else if (colorName === 'black' && actuallyPreservedBlack) {
-                                anchorAssignment = blackIndex;
-                            }
+                        if (whiteSet && whiteSet.has(pixelIndex)) {
+                            anchorAssignment = whiteIndex;
+                        } else if (blackSet && blackSet.has(pixelIndex)) {
+                            anchorAssignment = blackIndex;
                         } else {
                             let minDistance = Infinity;
                             const idx = pixelIndex * 3;
